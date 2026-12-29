@@ -1,5 +1,6 @@
 import { create } from 'zustand'
 import { MARKER_COLORS } from './markers'
+import { DEFAULT_SCOPE } from './scope'
 import {
   getActiveResolvedTheme,
   loadThemeMode,
@@ -10,6 +11,7 @@ import {
   type ThemeMode
 } from './theme'
 import type {
+  ScopeSettings,
   AnalogChannel,
   AutoDetectResult,
   BusSpan,
@@ -85,7 +87,7 @@ export interface AnalogHover {
   value: number
 }
 
-export const DURATIONS = [0.001, 0.01, 0.1, 0.5, 1, 2, 5, 10, 30, 0]
+export { DURATIONS } from './scope'
 
 export type InspectorTab = 'timing' | 'stats' | 'anomalies' | 'diff' | 'contracts' | 'pipeline'
 
@@ -195,6 +197,8 @@ export interface State {
   pretriggerTime: number
   /** Input logic voltage threshold in volts (used on hardware with programmable DACs such as SLogic16U3). */
   voltageThreshold: number
+  /** Front end and analog trigger, used on oscilloscopes. */
+  scope: ScopeSettings
   /** Optional pulse-width / glitch trigger condition. */
   pulseTrigger: PulseTrigger | null
   status: Status
@@ -253,6 +257,7 @@ export const useStore = create<State>(() => ({
   pretrigger: 0.1,
   pretriggerTime: 0.1,
   voltageThreshold: 1.5,
+  scope: DEFAULT_SCOPE,
   pulseTrigger: null,
   status: {
     state: 'idle',

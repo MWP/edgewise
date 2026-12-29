@@ -1,4 +1,5 @@
 import type {
+  ScopeSettings,
   Annotation,
   Anomaly,
   AutoDetectResult,
@@ -125,6 +126,7 @@ export const engine = {
     pretrigger: number
     pretriggerTime: number
     voltageThreshold?: number
+    scope?: ScopeSettings
   }): Promise<void> => call('start', opts),
   stop: (): Promise<void> => call('stop'),
   /** Discards the capture and goes back to idle; ignored while capturing. */

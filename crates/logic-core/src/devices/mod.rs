@@ -15,7 +15,7 @@ pub mod sigrok;
 pub mod slogic;
 
 use crate::trigger::{PulseTrigger, TriggerTerm};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 #[cfg(feature = "hardware")]
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
@@ -48,6 +48,65 @@ pub struct DeviceInfo {
     pub needs_winusb_driver: bool,
     /// Software-adjustable input voltage threshold range, when supported by hardware.
     pub voltage_threshold: Option<VoltageThresholdSpec>,
+    /// Analog front end, when the device is an oscilloscope.
+    pub scope: Option<ScopeSpec>,
+}
+
+/// What an oscilloscope's front end offers.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScopeSpec {
+    pub channels: Vec<String>,
+    /// Ranges in mV per division at the scope's input.
+    pub ranges_mv: Vec<u32>,
+    /// Longest capture, in samples.
+    pub max_samples: u64,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Coupling {
+    Ac,
+    #[default]
+    Dc,
+    Gnd,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScopeChannel {
+    /// Range in mV per division at the scope's input.
+    pub range_mv: u32,
+    #[serde(default)]
+    pub coupling: Coupling,
+    /// Attenuation of the probe: 1, 10, ...
+    pub probe: f64,
+}
+
+impl Default for ScopeChannel {
+    fn default() -> Self {
+        ScopeChannel { range_mv: 1000, coupling: Coupling::Dc, probe: 1.0 }
+    }
+}
+
+/// Edge trigger on an analog channel.
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AnalogTrigger {
+    pub channel: usize,
+    pub rising: bool,
+    /// Volts at the probe tip.
+    pub level: f64,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScopeSettings {
+    /// Channels left out use the defaults.
+    #[serde(default)]
+    pub channels: Vec<ScopeChannel>,
+    #[serde(default)]
+    pub trigger: Option<AnalogTrigger>,
 }
 
 /// What to record, for devices with their own memory and trigger.
@@ -59,6 +118,7 @@ pub struct BlockRequest<'a> {
     pub pulse_trigger: Option<&'a PulseTrigger>,
     /// Share of the samples before the trigger, 0 to 1.
     pub pretrigger: f64,
+    pub scope: &'a ScopeSettings,
 }
 
 /// One finished record of a device with its own memory.

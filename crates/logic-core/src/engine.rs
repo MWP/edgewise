@@ -47,6 +47,9 @@ pub struct StartOptions {
     /// Optional input logic threshold in volts (for hardware with programmable DACs such as SLogic16U3).
     #[serde(default)]
     pub voltage_threshold: Option<f64>,
+    /// Front end and analog trigger, for oscilloscopes.
+    #[serde(default)]
+    pub scope: devices::ScopeSettings,
 }
 
 fn default_pre() -> f64 {
@@ -227,8 +230,10 @@ fn run_block(
         trigger: &opts.trigger,
         pulse_trigger: opts.pulse_trigger.as_ref(),
         pretrigger: opts.pretrigger,
+        scope: &opts.scope,
     };
-    let armed = || status.lock().state = if opts.trigger.is_empty() { AcqState::Running } else { AcqState::Waiting };
+    let triggered = !opts.trigger.is_empty() || opts.scope.trigger.is_some();
+    let armed = || status.lock().state = if !triggered { AcqState::Running } else { AcqState::Waiting };
     let progress = |m: &str| status.lock().message = m.to_string();
     if let Some(block) = driver.capture_block(&req, stop, &armed, &progress)? {
         for (ch, samples) in block.analog.iter().enumerate() {
@@ -1452,6 +1457,7 @@ mod tests {
             pretrigger: 0.5,
             pretrigger_time: 0.01,
             voltage_threshold: None,
+            scope: Default::default(),
         };
         e.start(opts).unwrap();
         let t0 = Instant::now();
@@ -1473,6 +1479,7 @@ mod tests {
             pretrigger: 0.1,
             pretrigger_time: 0.1,
             voltage_threshold: None,
+            scope: Default::default(),
         }
     }
 
@@ -1628,6 +1635,7 @@ esac"#,
             pretrigger: 0.1,
             pretrigger_time: 0.1,
             voltage_threshold: None,
+            scope: Default::default(),
         };
         e.start(opts).unwrap();
         let st = wait_done(&e, Duration::from_secs(15));
@@ -1647,6 +1655,7 @@ esac"#,
             pretrigger: 0.1,
             pretrigger_time: 0.1,
             voltage_threshold: None,
+            scope: Default::default(),
         };
         e.start(opts).unwrap();
         let st = wait_done(&e, Duration::from_secs(15));
@@ -1671,6 +1680,7 @@ esac"#,
             pretrigger: 0.1,
             pretrigger_time: 0.1,
             voltage_threshold: None,
+            scope: Default::default(),
         };
         e.start(opts).unwrap();
         std::thread::sleep(Duration::from_millis(1500));

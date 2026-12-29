@@ -1,6 +1,7 @@
 import { DECODER_DEFAULTS, decoderChannels, sameFx2Model } from './actions'
-import { DURATIONS, makeChannels, type DecoderPlacement, type State } from './store'
-import { isStackedConfig, type Channel, type DecoderConfig, type DeviceInfo, type TriggerCondition } from './types'
+import { DEFAULT_SCOPE, SCOPE_DURATIONS, fitDuration, parseScope } from './scope'
+import { makeChannels, type DecoderPlacement, type State } from './store'
+import { isStackedConfig, type Channel, type DecoderConfig, type DeviceInfo, type ScopeSettings, type TriggerCondition } from './types'
 
 /** The capture settings kept across launches (spec: app-shell, Remembered capture settings). */
 export interface SavedChannel {
@@ -26,6 +27,8 @@ export interface Saved {
   pretriggerTime: number
   /** Optional programmable input voltage threshold in volts (omitted when default 1.5 V). */
   voltageThreshold?: number
+  /** Optional oscilloscope settings (omitted when default). */
+  scope?: ScopeSettings
   channels: (SavedChannel | null)[]
   /** Optional display ordering of hardware channel indices (omitted when default 0..n-1). */
   channelOrder?: number[]
@@ -57,7 +60,7 @@ export function clampThreshold(v: number, min: number, max: number, step = 0.1):
 
 export function toSaved(
   s: Pick<State, 'deviceId' | 'samplerate' | 'duration' | 'pretrigger' | 'pretriggerTime' | 'channels' | 'decoders'> &
-    Partial<Pick<State, 'decoderPlacement' | 'reverseChannels' | 'trackOrder' | 'voltageThreshold'>>
+    Partial<Pick<State, 'decoderPlacement' | 'reverseChannels' | 'trackOrder' | 'voltageThreshold' | 'scope'>>
 ): Saved {
   // Store channels indexed by hardware index for backward compatibility with v1 settings.
   const byIndex: (SavedChannel | null)[] = Array.from({ length: s.channels.length }, () => null)
@@ -92,6 +95,7 @@ export function toSaved(
     roundTenth(s.voltageThreshold) !== DEFAULT_VOLTAGE_THRESHOLD
       ? { voltageThreshold: roundTenth(s.voltageThreshold) }
       : {}),
+    ...(s.scope && JSON.stringify(s.scope) !== JSON.stringify(DEFAULT_SCOPE) ? { scope: s.scope } : {}),
     channels: byIndex,
     ...(isDefaultOrder ? {} : { channelOrder: order }),
     ...(s.decoderPlacement === 'above' ? { decoderPlacement: 'above' as const } : {}),
@@ -192,6 +196,7 @@ export function parseSaved(text: string | null): Saved | null {
     pretrigger,
     pretriggerTime,
     voltageThreshold,
+    scope,
     channels,
     channelOrder,
     decoderPlacement,
@@ -213,17 +218,19 @@ export function parseSaved(text: string | null): Saved | null {
     typeof voltageThreshold === 'number' && Number.isFinite(voltageThreshold) && voltageThreshold >= 0 && voltageThreshold <= 6
       ? roundTenth(voltageThreshold)
       : undefined
+  const parsedScope = parseScope(scope)
   return {
     version: 1,
     deviceId: typeof deviceId === 'string' ? deviceId : null,
     samplerate: typeof samplerate === 'number' ? samplerate : 0,
-    duration: typeof duration === 'number' && DURATIONS.includes(duration) ? duration : DEFAULT_DURATION,
+    duration: typeof duration === 'number' && SCOPE_DURATIONS.includes(duration) ? duration : DEFAULT_DURATION,
     pretrigger: typeof pretrigger === 'number' && pretrigger >= 0 && pretrigger <= 0.9 ? pretrigger : DEFAULT_PRETRIGGER,
     pretriggerTime:
       typeof pretriggerTime === 'number' && pretriggerTime >= 0 && pretriggerTime <= 1 ? pretriggerTime : DEFAULT_PRETRIGGER_TIME,
     ...(parsedThreshold !== undefined && parsedThreshold !== DEFAULT_VOLTAGE_THRESHOLD
       ? { voltageThreshold: parsedThreshold }
       : {}),
+    ...(parsedScope ? { scope: parsedScope } : {}),
     channels: Array.isArray(channels) ? channels.map(parseChannel) : [],
     ...(parsedOrder ? { channelOrder: parsedOrder } : {}),
     ...(parsedPlacement ? { decoderPlacement: parsedPlacement } : {}),
@@ -268,6 +275,7 @@ export function overlayChannels(n: number, over: (SavedChannel | null)[], order?
 export interface Fitted {
   deviceId: string
   samplerate: number
+  duration: number
   voltageThreshold: number
   channels: Channel[]
   decoderPlacement: DecoderPlacement
@@ -321,9 +329,11 @@ export function fitToDevice(saved: Saved, devices: DeviceInfo[]): Fitted | null 
   const fittedThreshold = dev.voltageThreshold
     ? clampThreshold(baseThreshold, dev.voltageThreshold.min, dev.voltageThreshold.max, dev.voltageThreshold.step)
     : baseThreshold
+  const samplerate = dev.samplerates.includes(saved.samplerate) ? saved.samplerate : dev.defaultSamplerate
   return {
     deviceId: dev.id,
-    samplerate: dev.samplerates.includes(saved.samplerate) ? saved.samplerate : dev.defaultSamplerate,
+    samplerate,
+    duration: fitDuration(saved.duration, dev, samplerate),
     voltageThreshold: fittedThreshold,
     channels: overlayChannels(dev.channels, saved.channels, saved.channelOrder),
     decoderPlacement: saved.decoderPlacement ?? 'below',

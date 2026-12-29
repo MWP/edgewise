@@ -278,6 +278,7 @@ pub fn parse_descriptor(desc: &UsbDescriptorInfo) -> Option<DeviceInfo> {
         missing_firmware: None,
         needs_winusb_driver: false,
         voltage_threshold: model.threshold,
+        scope: None,
     })
 }
 

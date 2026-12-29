@@ -176,6 +176,7 @@ pub fn scan(fw_dirs: &[PathBuf]) -> Vec<DeviceInfo> {
             missing_firmware,
             needs_winusb_driver: needs_winusb,
             voltage_threshold: None,
+            scope: None,
         })
     })
     .collect()

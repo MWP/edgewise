@@ -1243,6 +1243,7 @@ pub fn scan(fw_dirs: &[PathBuf]) -> Vec<DeviceInfo> {
             missing_firmware,
             needs_winusb_driver: needs_winusb,
             voltage_threshold: None,
+            scope: None,
         })
     })
     .collect()
@@ -1916,6 +1917,7 @@ printf 'noop' > squashfs-root/usr/bin/other
             pretrigger: 0.1,
             pretrigger_time: 0.1,
             voltage_threshold: None,
+            scope: Default::default(),
         };
         e.start(opts).expect("engine.start failed");
         let deadline = Instant::now() + Duration::from_secs(10);

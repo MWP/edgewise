@@ -37,15 +37,19 @@ import {
   selectDevice,
   setCaptureSamplerate,
   setGlitchFilter,
+  setAnalogTrigger,
   setPulseTrigger,
+  setSamplerate,
+  setScopeChannel,
   setTrigger,
   toast,
   toggleCapture
 } from '../actions'
 import { fmtCount, fmtFreq, fmtRate, fmtTime } from '../format'
-import { DURATIONS, set, setTheme, useStore } from '../store'
+import { COUPLINGS, DEFAULT_SCOPE_CHANNEL, DEFAULT_TRIGGER_LEVEL, PROBES, durationsFor, fmtRange } from '../scope'
+import { set, setTheme, useStore } from '../store'
 import type { ThemeMode } from '../theme'
-import type { PulseTrigger } from '../types'
+import type { AnalogTrigger, Coupling, PulseTrigger, ScopeSpec } from '../types'
 
 const COND_LABEL = { rising: '↑ Rising', falling: '↓ Falling', edge: '↕ Any edge', high: '▔ High', low: '▁ Low' }
 const MOD = bridge.platform === 'darwin' ? '⌘' : 'Ctrl+'
@@ -160,7 +164,7 @@ export function TopBar() {
   }
 
   return (
-    <header className={`topbar ${bridge.platform === 'darwin' ? 'mac' : ''}`}>
+    <header className={`topbar ${bridge.platform === 'darwin' ? 'mac' : ''} ${dev?.scope ? 'compact' : ''}`}>
       <div className="brand">
         <Logo busy={busy} />
         <span>Edgewise</span>
@@ -192,7 +196,7 @@ export function TopBar() {
 
         <label className="field">
           <span className="field-label">Sample rate</span>
-          <select value={samplerate} onChange={(e) => set({ samplerate: Number(e.target.value) })} disabled={busy}>
+          <select value={samplerate} onChange={(e) => setSamplerate(Number(e.target.value))} disabled={busy}>
             {(dev?.samplerates ?? [samplerate]).map((r) => (
               <option key={r} value={r}>
                 {fmtRate(r)}
@@ -204,9 +208,13 @@ export function TopBar() {
         <label className="field">
           <span className="field-label">Duration</span>
           <select value={duration} onChange={(e) => set({ duration: Number(e.target.value) })} disabled={busy}>
-            {DURATIONS.map((d) => (
+            {durationsFor(dev, samplerate).map((d) => (
               <option key={d} value={d}>
-                {d === 0 ? 'Until stopped' : `${fmtTime(d)} · ${fmtCount(d * samplerate)}`}
+                {d > 0
+                  ? `${fmtTime(d)} · ${fmtCount(Math.round(d * samplerate))}`
+                  : dev?.scope
+                    ? `Full · ${fmtCount(dev.scope.maxSamples)}`
+                    : 'Until stopped'}
               </option>
             ))}
           </select>
@@ -233,6 +241,7 @@ export function TopBar() {
           </label>
         )}
 
+        {dev?.scope && <ScopeChip spec={dev.scope} busy={busy} />}
         <TriggerChip />
         <GlitchFilterChip busy={busy} />
         {missingSamplerate && status.samples > 0 && <SamplerateOverrideChip busy={busy} />}
@@ -590,13 +599,129 @@ function GlitchFilterChip({ busy }: { busy: boolean }) {
   )
 }
 
+const COUPLING_LABEL: Record<Coupling, string> = { dc: 'DC', ac: 'AC', gnd: 'GND' }
+
+/** Range, coupling and probe of an oscilloscope's analog channels. */
+function ScopeChip({ spec, busy }: { spec: ScopeSpec; busy: boolean }) {
+  const settings = useStore((s) => s.scope.channels)
+  const [open, setOpen] = useState(false)
+  const ref = useRef<HTMLDivElement>(null)
+
+  useEffect(() => {
+    if (!open) return
+    const close = (e: MouseEvent) => !ref.current?.contains(e.target as Node) && setOpen(false)
+    window.addEventListener('mousedown', close)
+    return () => window.removeEventListener('mousedown', close)
+  }, [open])
+
+  const channels = spec.channels.map((name, i) => ({ name, i, c: settings[i] ?? DEFAULT_SCOPE_CHANNEL }))
+  return (
+    <div className="field scope" ref={ref}>
+      <span className="field-label">Volts / div</span>
+      <button className="chip" data-testid="scope-chip" onClick={() => setOpen(!open)} disabled={busy}>
+        {channels.map(({ c }) => fmtRange(c)).join(' · ')}
+      </button>
+      {open && (
+        <div className="popover">
+          <div className="popover-title">Analog channels</div>
+          {channels.map(({ name, i, c }) => (
+            <div key={name} className="scope-row" data-testid={`scope-${name}`}>
+              <span className="trig-name">{name}</span>
+              <select
+                aria-label={`${name} volts per division`}
+                value={c.rangeMv}
+                onChange={(e) => setScopeChannel(i, { rangeMv: Number(e.target.value) })}
+              >
+                {spec.rangesMv.map((r) => (
+                  <option key={r} value={r}>
+                    {fmtRange(c, r)}/div
+                  </option>
+                ))}
+              </select>
+              <select
+                aria-label={`${name} coupling`}
+                value={c.coupling}
+                onChange={(e) => setScopeChannel(i, { coupling: e.target.value as Coupling })}
+              >
+                {COUPLINGS.map((k) => (
+                  <option key={k} value={k}>
+                    {COUPLING_LABEL[k]}
+                  </option>
+                ))}
+              </select>
+              <select
+                aria-label={`${name} probe`}
+                value={c.probe}
+                onChange={(e) => setScopeChannel(i, { probe: Number(e.target.value) })}
+              >
+                {PROBES.map((p) => (
+                  <option key={p} value={p}>
+                    ×{p}
+                  </option>
+                ))}
+              </select>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  )
+}
+
+function AnalogTriggerRow({ spec, trigger }: { spec: ScopeSpec; trigger: AnalogTrigger | null }) {
+  const [text, setText] = useState(String(trigger?.level ?? DEFAULT_TRIGGER_LEVEL))
+  const typed = Number(text.replace(',', '.'))
+  const level = text.trim() !== '' && Number.isFinite(typed) ? typed : (trigger?.level ?? DEFAULT_TRIGGER_LEVEL)
+  const value = trigger ? `${trigger.channel}${trigger.rising ? 'r' : 'f'}` : ''
+  return (
+    <>
+      <div className="popover-title">Trigger on an analog edge</div>
+      <div className="scope-row trigger-row">
+        <select
+          aria-label="Analog trigger"
+          value={value}
+          onChange={(e) => {
+            const v = e.target.value
+            setAnalogTrigger(v ? { channel: Number(v[0]), rising: v[1] === 'r', level } : null)
+          }}
+        >
+          <option value="">—</option>
+          {spec.channels.flatMap((name, i) => [
+            <option key={`${i}r`} value={`${i}r`}>
+              {name} ↑ Rising
+            </option>,
+            <option key={`${i}f`} value={`${i}f`}>
+              {name} ↓ Falling
+            </option>
+          ])}
+        </select>
+        <input
+          aria-label="Trigger level in volts"
+          inputMode="decimal"
+          value={text}
+          onChange={(e) => {
+            setText(e.target.value)
+            const v = Number(e.target.value.replace(',', '.'))
+            if (trigger && e.target.value.trim() !== '' && Number.isFinite(v)) setAnalogTrigger({ ...trigger, level: v })
+          }}
+          onBlur={() => setText(String(level))}
+        />
+        <span>V</span>
+      </div>
+    </>
+  )
+}
+
 function TriggerChip() {
   const channels = useStore((s) => s.channels)
   const pretrigger = useStore((s) => s.pretrigger)
   const pretriggerTime = useStore((s) => s.pretriggerTime)
   const pulseTrigger = useStore((s) => s.pulseTrigger)
   // "Until stopped" has no length to take a percentage of, so it keeps a time instead.
-  const untilStopped = useStore((s) => s.duration === 0)
+  const dev = useStore((s) => s.devices.find((d) => d.id === s.deviceId))
+  const spec = dev?.scope
+  const untilStopped = useStore((s) => s.duration === 0) && !spec
+  const analogTrigger = useStore((s) => s.scope.trigger)
   const [open, setOpen] = useState(false)
   const [filter, setFilter] = useState('')
   const ref = useRef<HTMLDivElement>(null)
@@ -618,7 +743,10 @@ function TriggerChip() {
   }, [open])
 
   const summaryParts = active.map((c) => `${c.name} ${COND_LABEL[c.trigger!].split(' ')[0]}`)
-  if (pulseTrigger) {
+  if (spec && analogTrigger) {
+    summaryParts.push(`${spec.channels[analogTrigger.channel]} ${analogTrigger.rising ? '↑' : '↓'} ${analogTrigger.level} V`)
+  }
+  if (pulseTrigger && !spec) {
     const ch = channels.find((c) => c.index === pulseTrigger.channel)?.name ?? `D${pulseTrigger.channel}`
     summaryParts.push(`${ch} ${pulseTrigger.high ? 'H' : 'L'}${pulseTrigger.mode === 'less' ? '<' : '>'}${fmtTime(pulseTrigger.durationS)}`)
   }
@@ -638,7 +766,8 @@ function TriggerChip() {
       </button>
       {open && (
         <div className="popover">
-          <div className="popover-title">Trigger when all match</div>
+          {spec && <AnalogTriggerRow spec={spec} trigger={analogTrigger} />}
+          <div className="popover-title">{spec ? 'Or one edge, or several levels' : 'Trigger when all match'}</div>
           {byIndex.length > 16 && (
             <input
               className="trig-filter"
@@ -656,7 +785,7 @@ function TriggerChip() {
                 </span>
                 <select value={c.trigger ?? ''} onChange={(e) => setTrigger(c.index, (e.target.value || null) as any)}>
                   <option value="">—</option>
-                  {Object.entries(COND_LABEL).map(([k, v]) => (
+                  {Object.entries(COND_LABEL).filter(([k]) => !spec || k !== 'edge').map(([k, v]) => (
                     <option key={k} value={k}>
                       {v}
                     </option>
@@ -666,56 +795,58 @@ function TriggerChip() {
             ))}
           </div>
 
-          <div className="popover-sub">
-            <label className="pulse-toggle">
-              <input
-                type="checkbox"
-                checked={pulseTrigger !== null}
-                onChange={(e) =>
-                  setPulseTrigger(e.target.checked ? { channel: 0, high: true, mode: 'less', durationS: 1e-6 } : null)
-                }
-              />
-              <span>Pulse-width / Glitch trigger</span>
-            </label>
-            {pulseTrigger && (
-              <div className="pulse-row">
-                <select value={pulseTrigger.channel} onChange={(e) => updatePulse({ channel: Number(e.target.value) })}>
-                  {byIndex.map((c) => (
-                    <option key={c.index} value={c.index}>
-                      {c.name}
-                    </option>
-                  ))}
-                </select>
-                <select value={pulseTrigger.high ? '1' : '0'} onChange={(e) => updatePulse({ high: e.target.value === '1' })}>
-                  <option value="1">High</option>
-                  <option value="0">Low</option>
-                </select>
-                <select value={pulseTrigger.mode} onChange={(e) => updatePulse({ mode: e.target.value as 'less' | 'greater' })}>
-                  <option value="less">&lt;</option>
-                  <option value="greater">&gt;</option>
-                </select>
-                <select value={String(pulseTrigger.durationS)} onChange={(e) => updatePulse({ durationS: Number(e.target.value) })}>
-                  {[
-                    [100e-9, '100 ns'],
-                    [250e-9, '250 ns'],
-                    [500e-9, '500 ns'],
-                    [1e-6, '1 µs'],
-                    [5e-6, '5 µs'],
-                    [10e-6, '10 µs'],
-                    [50e-6, '50 µs'],
-                    [100e-6, '100 µs'],
-                    [500e-6, '500 µs'],
-                    [1e-3, '1 ms'],
-                    [10e-3, '10 ms']
-                  ].map(([v, l]) => (
-                    <option key={String(v)} value={String(v)}>
-                      {l}
-                    </option>
-                  ))}
-                </select>
-              </div>
-            )}
-          </div>
+          {!spec && (
+            <div className="popover-sub">
+              <label className="pulse-toggle">
+                <input
+                  type="checkbox"
+                  checked={pulseTrigger !== null}
+                  onChange={(e) =>
+                    setPulseTrigger(e.target.checked ? { channel: 0, high: true, mode: 'less', durationS: 1e-6 } : null)
+                  }
+                />
+                <span>Pulse-width / Glitch trigger</span>
+              </label>
+              {pulseTrigger && (
+                <div className="pulse-row">
+                  <select value={pulseTrigger.channel} onChange={(e) => updatePulse({ channel: Number(e.target.value) })}>
+                    {byIndex.map((c) => (
+                      <option key={c.index} value={c.index}>
+                        {c.name}
+                      </option>
+                    ))}
+                  </select>
+                  <select value={pulseTrigger.high ? '1' : '0'} onChange={(e) => updatePulse({ high: e.target.value === '1' })}>
+                    <option value="1">High</option>
+                    <option value="0">Low</option>
+                  </select>
+                  <select value={pulseTrigger.mode} onChange={(e) => updatePulse({ mode: e.target.value as 'less' | 'greater' })}>
+                    <option value="less">&lt;</option>
+                    <option value="greater">&gt;</option>
+                  </select>
+                  <select value={String(pulseTrigger.durationS)} onChange={(e) => updatePulse({ durationS: Number(e.target.value) })}>
+                    {[
+                      [100e-9, '100 ns'],
+                      [250e-9, '250 ns'],
+                      [500e-9, '500 ns'],
+                      [1e-6, '1 µs'],
+                      [5e-6, '5 µs'],
+                      [10e-6, '10 µs'],
+                      [50e-6, '50 µs'],
+                      [100e-6, '100 µs'],
+                      [500e-6, '500 µs'],
+                      [1e-3, '1 ms'],
+                      [10e-3, '10 ms']
+                    ].map(([v, l]) => (
+                      <option key={String(v)} value={String(v)}>
+                        {l}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+            </div>
+          )}
 
           <label className="slider">
             <span>Pre-trigger</span>
@@ -746,6 +877,7 @@ function TriggerChip() {
               onClick={() => {
                 active.forEach((c) => setTrigger(c.index, null))
                 setPulseTrigger(null)
+                setAnalogTrigger(null)
               }}
             >
               Clear trigger

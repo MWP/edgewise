@@ -583,6 +583,7 @@ fn cmd_capture(args: CaptureArgs) -> Result<CliOutcome, CliError> {
             pretrigger: args.pretrigger,
             pretrigger_time: 0.1,
             voltage_threshold: args.threshold,
+            scope: Default::default(),
         })
         .map_err(CliError)?;
 

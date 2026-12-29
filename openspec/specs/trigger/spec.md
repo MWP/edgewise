@@ -113,3 +113,14 @@ When the trigger fires, moving the pre-trigger samples into the capture SHALL NO
 #### Scenario: Saved file after a large pre-trigger
 - **WHEN** a capture that kept pre-trigger samples is saved and reopened
 - **THEN** the reopened capture starts at the first kept pre-trigger sample and has the same samples
+
+### Requirement: Analog edge trigger
+On a device with an analog front end, the trigger popover SHALL offer a rising or falling edge on each analog channel with a level in volts at the probe tip (default 1.5 V). The device SHALL use either an analog trigger or logic conditions: choosing one SHALL clear the other. "Any edge" and the pulse-width trigger SHALL NOT be offered on such a device. A level outside the channel's range SHALL end the capture with an error that names the usable range.
+
+#### Scenario: Analog trigger replaces logic trigger
+- **WHEN** D3 has the condition "Rising" and the user picks a falling edge on CH1
+- **THEN** D3 has no condition and the trigger chip shows CH1, a falling arrow and the level
+
+#### Scenario: Level out of range
+- **WHEN** a capture is started with a CH1 trigger level of 9 V at 1 V/div with a ×1 probe
+- **THEN** the capture ends in state `error` and the message gives the range from -4.720 to 5.400 V

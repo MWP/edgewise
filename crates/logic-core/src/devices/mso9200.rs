@@ -11,8 +11,8 @@
 //! the range changes, so the open scope is kept between captures.
 
 use super::{
-    is_missing_winusb_error, missing_winusb_message, usb_needs_winusb_driver, usb_port_key, Block, BlockRequest, DeviceInfo,
-    Driver, VoltageThresholdSpec,
+    is_missing_winusb_error, missing_winusb_message, usb_needs_winusb_driver, usb_port_key, AnalogTrigger, Block, BlockRequest,
+    Coupling, DeviceInfo, Driver, ScopeChannel, ScopeSpec, VoltageThresholdSpec,
 };
 use crate::trigger::{Condition, TriggerTerm};
 use nusb::transfer::{Buffer, Bulk, ControlIn, ControlOut, ControlType, In, Out, Recipient, TransferError};
@@ -91,11 +91,13 @@ const DAC_CAL: u8 = 0x16;
 /// Relays need time to settle, their contacts bounce.
 const RELAY_SETTLE: Duration = Duration::from_millis(500);
 
-/// 1 V/div, DC coupled.
-const RANGE_1V: u8 = 0x4c;
+/// Ranges in mV per division, with their expander codes (AC coupled).
+const RANGES: [(u32, u8); 9] =
+    [(5, 0x27), (10, 0x25), (20, 0x24), (50, 0x2d), (100, 0x2c), (200, 0x28), (500, 0x4d), (1000, 0x4c), (2000, 0x48)];
 const RANGE_CAL: u8 = 0x8c;
-const COUPLING_DC: u8 = 0x10;
-const VOLTS_PER_CODE: f32 = 1.0 / 25.0;
+const RANGE_GND: u8 = 0x80;
+const RANGE_DC: u8 = 0x10;
+const CODES_PER_DIV: f64 = 25.0;
 /// Code for 0 V. Not mid-scale (0x80): the trigger circuit misreads the
 /// 0x7f/0x80 step at 250 MS/s, and most signals rest at 0 V.
 const ZERO_CODE: u8 = 0x88;
@@ -189,6 +191,49 @@ fn plan(rate: &Rate, len: usize, pretrigger: f64, logic: bool) -> Result<Plan, S
     Ok(Plan { depth_code: depth_code as u8, depth, interleaved, pre, post_words: post_words as u32, first, len })
 }
 
+fn range_code(range_mv: u32) -> Result<u8, String> {
+    RANGES
+        .iter()
+        .find(|r| r.0 == range_mv)
+        .map(|r| r.1)
+        .ok_or_else(|| format!("The {NAME} has no range of {range_mv} mV/div"))
+}
+
+fn expander_code(c: &ScopeChannel) -> Result<u8, String> {
+    let range = range_code(c.range_mv)?;
+    Ok(match c.coupling {
+        Coupling::Ac => range,
+        Coupling::Dc => range | RANGE_DC,
+        Coupling::Gnd => range & 0x0f | RANGE_GND,
+    })
+}
+
+/// Volts at the probe tip per ADC step.
+fn volts_per_code(c: &ScopeChannel) -> f64 {
+    c.range_mv as f64 / 1000.0 / CODES_PER_DIV * c.probe
+}
+
+fn analog_trigger(t: &AnalogTrigger, channels: &[ScopeChannel; 2], rate: &Rate) -> Result<HwTrigger, String> {
+    let ch = channels.get(t.channel).ok_or_else(|| format!("The {NAME} has no channel CH{}.", t.channel + 1))?;
+    if t.channel == 1 && rate.hz > 500_000_000 {
+        return Err("CH2 is off at 1 GS/s, so it cannot trigger. Choose a lower sample rate or trigger on CH1.".into());
+    }
+    let step = volts_per_code(ch);
+    // A higher voltage gives a lower code.
+    let code = ZERO_CODE as f64 - (t.level / step).round();
+    if !(1.0..=254.0).contains(&code) {
+        let limit = |code: f64| (ZERO_CODE as f64 - code) * step;
+        return Err(format!(
+            "The trigger level of {} V is outside the range of CH{} ({:.3} to {:.3} V).",
+            t.level,
+            t.channel + 1,
+            limit(254.0),
+            limit(1.0)
+        ));
+    }
+    Ok(HwTrigger::Analog { channel: t.channel as u8, rising: t.rising, code: code as u8 })
+}
+
 /// Trigger as the scope's hardware can do it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum HwTrigger {
@@ -196,6 +241,7 @@ enum HwTrigger {
     Free,
     /// Fires when all channels in `care` get to their level in `value`.
     Logic { value: u16, care: u16 },
+    Analog { channel: u8, rising: bool, code: u8 },
 }
 
 fn hw_trigger(terms: &[TriggerTerm]) -> Result<HwTrigger, String> {
@@ -229,7 +275,12 @@ fn mode_reg(rate: &Rate) -> u8 {
 }
 
 fn trig_reg(trig: HwTrigger) -> u8 {
-    TRIG_EDGE | if matches!(trig, HwTrigger::Logic { .. }) { TRIG_LOGIC } else { 0 }
+    TRIG_EDGE
+        | match trig {
+            HwTrigger::Free => 0,
+            HwTrigger::Logic { .. } => TRIG_LOGIC,
+            HwTrigger::Analog { channel, .. } => channel,
+        }
 }
 
 /// Register list that starts a capture.
@@ -241,6 +292,8 @@ fn arm_list(rate: &Rate, p: &Plan, trig: HwTrigger) -> Vec<u8> {
     let (count, level, pattern, ignore) = match trig {
         HwTrigger::Free => ([0x00, 0xff, 0xff], [ZERO_CODE, 0xff], 0xffff, 0xffff),
         HwTrigger::Logic { value, care } => ([0xff, 0, 0], [0, 0], value, !care & 0x0fff),
+        HwTrigger::Analog { rising: true, code, .. } => ([0x00, 0xff, 0xff], [code, 0xff], 0xffff, 0xffff),
+        HwTrigger::Analog { rising: false, code, .. } => ([0x00, 0xff, 0xff], [0x00, code], 0xffff, 0xffff),
     };
     [
         [R_CTRL, CTRL_IDLE],
@@ -279,15 +332,14 @@ fn arm_list(rate: &Rate, p: &Plan, trig: HwTrigger) -> Vec<u8> {
 }
 
 /// Sorts the memory image into logic samples (2 bytes each) and volts.
-fn unpack(raw: &[u8], rate: &Rate, p: &Plan) -> (Vec<u8>, Vec<Vec<f32>>) {
-    let volts = |code: u8| (ZERO_CODE as f32 - code as f32) * VOLTS_PER_CODE;
+fn unpack(raw: &[u8], rate: &Rate, p: &Plan, step: [f64; 2]) -> (Vec<u8>, Vec<Vec<f32>>) {
     let mut logic = vec![0u8; p.len * 2];
     let mut ch1 = vec![0f32; p.len];
     let mut ch2 = vec![0f32; if p.interleaved { 0 } else { p.len }];
     let slot = |i: usize| i.checked_sub(p.first).filter(|&i| i < p.len);
-    let put = |v: &mut [f32], i: usize, code: u8| {
+    let put = |v: &mut [f32], step: f64, i: usize, code: u8| {
         if let Some(i) = slot(i) {
-            v[i] = volts(code);
+            v[i] = ((ZERO_CODE as f64 - code as f64) * step) as f32;
         }
     };
     let mut put_logic = |i: usize, lo: u8, hi: u8| {
@@ -300,10 +352,10 @@ fn unpack(raw: &[u8], rate: &Rate, p: &Plan) -> (Vec<u8>, Vec<Vec<f32>>) {
         // Both ADCs sample CH1, only the second half of the image is used.
         for (g, b) in raw[2 * p.depth..].chunks_exact(8).enumerate() {
             let i = 4 * g;
-            put(&mut ch1, i, b[1]);
-            put(&mut ch1, i + 1, b[3]);
-            put(&mut ch1, i + 6, b[0]);
-            put(&mut ch1, i + 7, b[2]);
+            put(&mut ch1, step[0], i, b[1]);
+            put(&mut ch1, step[0], i + 1, b[3]);
+            put(&mut ch1, step[0], i + 6, b[0]);
+            put(&mut ch1, step[0], i + 7, b[2]);
             put_logic(i, b[4], b[6]);
             put_logic(i + 1, b[4], b[6]);
             put_logic(i + 2, b[5], b[6] >> 4);
@@ -314,10 +366,10 @@ fn unpack(raw: &[u8], rate: &Rate, p: &Plan) -> (Vec<u8>, Vec<Vec<f32>>) {
     let odd = if rate.hz == 500_000_000 { 3 } else { 1 };
     for (g, b) in raw.chunks_exact(8).enumerate() {
         let i = 2 * g;
-        put(&mut ch1, i, b[1]);
-        put(&mut ch1, i + odd, b[0]);
-        put(&mut ch2, i, b[3]);
-        put(&mut ch2, i + odd, b[2]);
+        put(&mut ch1, step[0], i, b[1]);
+        put(&mut ch1, step[0], i + odd, b[0]);
+        put(&mut ch2, step[1], i, b[3]);
+        put(&mut ch2, step[1], i + odd, b[2]);
         put_logic(i, b[4], b[6]);
         put_logic(i + 1, b[5], b[6] >> 4);
     }
@@ -390,6 +442,8 @@ struct Scope {
     depth_code: u8,
     cal_offset: [i32; 2],
     cal_gain: [u16; 2],
+    /// Range (mV/div) and expander code each channel is set to.
+    applied: [Option<(u32, u8)>; 2],
 }
 
 impl Scope {
@@ -591,8 +645,21 @@ impl Scope {
         Err(format!("{NAME}: calibrating the gain of CH{} failed", ch + 1))
     }
 
-    /// Calibrates a channel, then switches it to its range. Moves relays.
-    fn set_up_channel(&mut self, ch: usize) -> Result<(), String> {
+    /// Switches a channel to its settings if they changed. Moves relays.
+    fn set_up_channel(&mut self, ch: usize, want: &ScopeChannel) -> Result<(), String> {
+        let code = expander_code(want)?;
+        match self.applied[ch] {
+            Some(a) if a == (want.range_mv, code) => return Ok(()),
+            // Only the coupling changed, the calibration still holds.
+            Some((range, _)) if range == want.range_mv => {
+                self.applied[ch] = None;
+                self.expander(ch, 1, code)?;
+                sleep(RELAY_SETTLE);
+                self.applied[ch] = Some((range, code));
+                return Ok(());
+            }
+            _ => self.applied[ch] = None,
+        }
         self.pairs(&[R_CTRL, CTRL_CH12, R_RATE, 0x4f, R_MODE, [0x61, 0xa1][ch]])?;
         // Dual-edge sampling survives a restart and would spoil calibrating CH2.
         self.adc(ADC_DES, 0x7fff)?;
@@ -603,9 +670,16 @@ impl Scope {
         self.calibrate_offset(ch)?;
         self.calibrate_gain(ch)?;
         self.dac(DAC_CAL, self.centre)?;
-        self.expander(ch, 1, RANGE_1V | COUPLING_DC)?;
+        let divider = code & 0x0f;
+        if divider != RANGE_CAL & 0x0f {
+            self.expander(ch, 1, divider | RANGE_GND)?;
+            sleep(RELAY_SETTLE);
+            self.calibrate_offset(ch)?;
+        }
+        self.expander(ch, 1, code)?;
         self.offset_dac(ch, ZERO_CODE)?;
         sleep(RELAY_SETTLE);
+        self.applied[ch] = Some((want.range_mv, code));
         Ok(())
     }
 
@@ -616,7 +690,7 @@ impl Scope {
         let ep_out = iface.endpoint::<Bulk, Out>(EP_OUT).map_err(open_error)?;
         let ep_in = iface.endpoint::<Bulk, In>(EP_IN).map_err(open_error)?;
         let mut s =
-            Scope { iface, ep_out, ep_in, centre: 0x8000, depth_code: 0, cal_offset: [0; 2], cal_gain: [0xc000; 2] };
+            Scope { iface, ep_out, ep_in, centre: 0x8000, depth_code: 0, cal_offset: [0; 2], cal_gain: [0xc000; 2], applied: [None; 2] };
         progress("Loading the scope's FPGA…");
         if !s.start_up(stream)? {
             // Seen after a program was killed without closing the scope.
@@ -629,13 +703,9 @@ impl Scope {
         s.adc(ADC_CONFIG, 0xb4ff)?;
         s.adc(ADC_DES_ADJUST, 0x87ff)?;
         s.pairs(&[R_ADC, 0x0c, R_ADC, 0x04])?;
-        progress("Calibrating the scope…");
         for ch in 0..2 {
             s.expander(ch, 3, 0)?;
             s.expander(ch, 1, 0)?;
-        }
-        for ch in 0..2 {
-            s.set_up_channel(ch)?;
         }
         Ok(s)
     }
@@ -781,11 +851,16 @@ pub fn scan(fw_dirs: &[PathBuf]) -> Vec<DeviceInfo> {
                 } else if missing {
                     format!("{} is missing from the firmware folder", FIRMWARE[0])
                 } else {
-                    "CH1, CH2 ±5 V · D0–D11 · 1 GS/s with CH1 only".into()
+                    "CH1, CH2 · D0–D11 · 1 GS/s with CH1 only".into()
                 }),
                 missing_firmware: missing.then(|| FIRMWARE[0].to_string()),
                 needs_winusb_driver: needs_winusb,
                 voltage_threshold: Some(VoltageThresholdSpec { min: 0.0, max: 6.0, step: 0.1, default: 1.5 }),
+                scope: Some(ScopeSpec {
+                    channels: vec!["CH1".into(), "CH2".into()],
+                    ranges_mv: RANGES.iter().map(|r| r.0).collect(),
+                    max_samples: MAX_SAMPLES,
+                }),
             }
         })
         .collect()
@@ -835,7 +910,21 @@ impl Driver for Mso9200 {
         if req.pulse_trigger.is_some() {
             return Err(format!("Pulse-width triggers are not available on the {NAME}."));
         }
-        let trig = hw_trigger(req.trigger)?;
+        let channel = |i: usize| req.scope.channels.get(i).copied().unwrap_or_default();
+        let channels = [channel(0), channel(1)];
+        for (i, c) in channels.iter().enumerate() {
+            expander_code(c)?;
+            if !(c.probe.is_finite() && c.probe > 0.0) {
+                return Err(format!("Bad probe factor for CH{}", i + 1));
+            }
+        }
+        let trig = match (&req.scope.trigger, req.trigger) {
+            (Some(_), [_, ..]) => {
+                return Err(format!("The {NAME} can trigger on an analog channel or on logic channels, not on both."));
+            }
+            (Some(t), []) => analog_trigger(t, &channels, rate)?,
+            (None, terms) => hw_trigger(terms)?,
+        };
         // "Until stopped" records as much as the memory holds.
         let len = if req.samples == 0 { MAX_SAMPLES } else { req.samples };
         let len = usize::try_from(len).unwrap_or(usize::MAX - HEAD).min(usize::MAX - HEAD);
@@ -850,12 +939,23 @@ impl Driver for Mso9200 {
                 Scope::open(&info, &stream, progress)?
             }
         };
+        // At 1 GS/s CH2 is off, so its relays can stay where they are.
+        for (ch, want) in channels.iter().enumerate().take(if p.interleaved { 1 } else { 2 }) {
+            if scope.applied[ch] != Some((want.range_mv, expander_code(want)?)) {
+                progress(&format!("Setting up CH{}…", ch + 1));
+                scope.set_up_channel(ch, want)?;
+            }
+            if stop.load(Ordering::Relaxed) {
+                *OPEN.lock() = Some((self.id.clone(), scope));
+                return Ok(None);
+            }
+        }
         progress("");
         // After an error the scope is closed, and opened afresh next time.
         let raw = scope.capture(rate, &p, trig, self.threshold, stop, armed)?;
         *OPEN.lock() = Some((self.id.clone(), scope));
         Ok(raw.map(|raw| {
-            let (digital, analog) = unpack(&raw, rate, &p);
+            let (digital, analog) = unpack(&raw, rate, &p, channels.map(|c| volts_per_code(&c)));
             Block { digital, analog, trigger: (trig != HwTrigger::Free).then_some(p.pre as u64) }
         }))
     }
@@ -950,14 +1050,14 @@ mod tests {
                     b[6] = (bits(i) >> 8) as u8 | ((bits(i + 1) >> 8) as u8) << 4;
                 }
             }
-            let (logic, analog) = unpack(&raw, r, &p);
+            let (logic, analog) = unpack(&raw, r, &p, [0.04, 0.4]);
             assert_eq!(analog.len(), if p.interleaved { 1 } else { 2 });
             for k in 0..p.len {
                 let i = p.first + k;
                 let got = u16::from_le_bytes([logic[2 * k], logic[2 * k + 1]]);
                 assert_eq!(got, (i / 2 * 2) as u16 & 0x0fff, "{hz} Hz logic {k}");
-                for ch in &analog {
-                    let want = (ZERO_CODE as f32 - code(i) as f32) * VOLTS_PER_CODE;
+                for (ch, step) in analog.iter().zip([0.04, 0.4]) {
+                    let want = ((ZERO_CODE as f64 - code(i) as f64) * step) as f32;
                     assert_eq!(ch[k], want, "{hz} Hz analog {k}");
                 }
             }
@@ -975,6 +1075,35 @@ mod tests {
         assert_eq!(hw_trigger(&levels).unwrap(), HwTrigger::Logic { value: 1, care: 3 });
         assert!(hw_trigger(&[term(0, Condition::Rising), term(1, Condition::High)]).is_err());
         assert!(hw_trigger(&[term(12, Condition::High)]).is_err());
+    }
+
+    #[test]
+    fn analog_triggers_follow_range_and_probe() {
+        let dc = |range_mv, probe| ScopeChannel { range_mv, coupling: Coupling::Dc, probe };
+        let slow = rate_of(25_000_000);
+        let t = |channel, rising, level| AnalogTrigger { channel, rising, level };
+        let chans = [dc(1000, 1.0), dc(100, 10.0)];
+        let want = |channel, rising, code| Ok(HwTrigger::Analog { channel, rising, code });
+        assert_eq!(analog_trigger(&t(0, true, 0.0), &chans, slow), want(0, true, ZERO_CODE));
+        assert_eq!(analog_trigger(&t(0, false, 1.6), &chans, slow), want(0, false, ZERO_CODE - 40));
+        assert_eq!(analog_trigger(&t(1, true, 1.6), &chans, slow), want(1, true, ZERO_CODE - 40));
+        assert!(analog_trigger(&t(0, true, 6.0), &chans, slow).unwrap_err().contains("-4.720 to 5.400 V"));
+        assert!(analog_trigger(&t(1, true, 0.0), &chans, rate_of(1_000_000_000)).is_err());
+        assert!(analog_trigger(&t(2, true, 0.0), &chans, slow).is_err());
+
+        let p = plan(slow, 1000, 0.1, false).unwrap();
+        let list = arm_list(slow, &p, HwTrigger::Analog { channel: 1, rising: false, code: 0x60 });
+        let value = |reg: u8| list.chunks(2).filter(|c| c[0] == reg).map(|c| c[1]).collect::<Vec<_>>();
+        assert_eq!((value(R_LEVEL), value(R_TRIG)), (vec![0x00, 0x60], vec![0x11]));
+    }
+
+    #[test]
+    fn expander_codes_for_range_and_coupling() {
+        let code = |range_mv, coupling| expander_code(&ScopeChannel { range_mv, coupling, probe: 1.0 });
+        assert_eq!(code(1000, Coupling::Dc), Ok(0x5c));
+        assert_eq!(code(200, Coupling::Ac), Ok(0x28));
+        assert_eq!(code(200, Coupling::Gnd), Ok(0x88));
+        assert!(code(300, Coupling::Dc).is_err());
     }
 
     #[test]

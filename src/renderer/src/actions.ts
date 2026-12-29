@@ -12,6 +12,7 @@ import {
   restoreSessionChannels,
   restoreSessionUnifiedMarkers
 } from './session'
+import { fitDuration } from './scope'
 import { clampThreshold, fitToDevice, overlayChannels, type Saved, type SavedDecoder } from './settings'
 import {
   DECODER_COLORS,
@@ -27,6 +28,8 @@ import {
   type PipelineStatusFilter
 } from './store'
 import {
+  type AnalogTrigger,
+  type ScopeChannel,
   compatibleNativeStackedDecoders,
   compatibleStackedDecoders,
   isSigrokConfig,
@@ -102,6 +105,7 @@ export function restoreSettings(saved: Saved | null) {
       pretrigger: saved.pretrigger,
       pretriggerTime: saved.pretriggerTime,
       ...(saved.voltageThreshold !== undefined ? { voltageThreshold: saved.voltageThreshold } : {}),
+      ...(saved.scope ? { scope: saved.scope } : {}),
       decoderPlacement: saved.decoderPlacement ?? 'below',
       reverseChannels: saved.reverseChannels ?? false
     })
@@ -129,12 +133,13 @@ export async function refreshDevices({ rescan = false } = {}) {
   const fitted = pendingRestore && fitToDevice(pendingRestore, list)
   pendingRestore = null
   if (fitted) {
-    const { deviceId, samplerate, voltageThreshold, channels, decoderPlacement, reverseChannels, trackOrder } = fitted
+    const { deviceId, samplerate, duration, voltageThreshold, channels, decoderPlacement, reverseChannels, trackOrder } = fitted
     set({
       devices: list,
       deviceConnected: true,
       deviceId,
       samplerate,
+      duration,
       voltageThreshold,
       channels,
       decoderPlacement,
@@ -188,6 +193,7 @@ export function selectDevice(id: string) {
   set({
     deviceId: id,
     samplerate: rate,
+    duration: fitDuration(get().duration, dev, rate),
     deviceConnected: true,
     devices: nextDevices,
     ...thresholdPatch,
@@ -214,7 +220,7 @@ export function resetSettings() {
     if (isSigrokConfig(d.config) && !d.config.decoderId.startsWith('custom:')) void bridge.sigrokRemoveDecoder?.(d.id)
     else engine.removeDecoder(d.id)
   }
-  const { duration, pretrigger, pretriggerTime, voltageThreshold, samplerate, table, contracts, pipeline } =
+  const { duration, pretrigger, pretriggerTime, voltageThreshold, scope, samplerate, table, contracts, pipeline } =
     useStore.getInitialState()
   set({
     decoders: [],
@@ -229,6 +235,7 @@ export function resetSettings() {
     pretrigger,
     pretriggerTime,
     voltageThreshold,
+    scope,
     samplerate,
     pulseTrigger: null,
     overrunRetry: null
@@ -437,10 +444,11 @@ export async function startCapture() {
       samplerate,
       sampleLimit,
       trigger,
-      ...(pulseTrigger ? { pulseTrigger } : {}),
+      ...(pulseTrigger && !dev?.scope ? { pulseTrigger } : {}),
       pretrigger,
       pretriggerTime,
-      ...(dev?.voltageThreshold ? { voltageThreshold: get().voltageThreshold } : {})
+      ...(dev?.voltageThreshold ? { voltageThreshold: get().voltageThreshold } : {}),
+      ...(dev?.scope ? { scope: get().scope } : {})
     })
     await pollStatus()
   } catch (e) {
@@ -691,15 +699,43 @@ export function jumpToTrigger(): boolean {
 // ---- channels ----
 
 export function cycleTrigger(index: number) {
+  const { devices, deviceId } = get()
+  // Scopes compare levels, they can't tell "any edge".
+  const isScope = Boolean(devices.find((d) => d.id === deviceId)?.scope)
+  const cycle = isScope ? TRIGGER_CYCLE.filter((t) => t !== 'edge') : TRIGGER_CYCLE
   set({
     channels: get().channels.map((c) =>
-      c.index === index ? { ...c, trigger: TRIGGER_CYCLE[(TRIGGER_CYCLE.indexOf(c.trigger) + 1) % TRIGGER_CYCLE.length] } : c
+      c.index === index ? { ...c, trigger: cycle[(cycle.indexOf(c.trigger) + 1) % cycle.length] } : c
     )
   })
+  dropAnalogTrigger()
 }
 
 export function setTrigger(index: number, trigger: TriggerCondition | null) {
   set({ channels: get().channels.map((c) => (c.index === index ? { ...c, trigger } : c)) })
+  if (trigger) dropAnalogTrigger()
+}
+
+/** A scope triggers on an analog channel or on logic channels, so the last choice wins. */
+function dropAnalogTrigger() {
+  const { scope } = get()
+  if (scope.trigger) set({ scope: { ...scope, trigger: null } })
+}
+
+export function setAnalogTrigger(trigger: AnalogTrigger | null) {
+  set({ scope: { ...get().scope, trigger } })
+  if (trigger) set({ channels: get().channels.map((c) => (c.trigger ? { ...c, trigger: null } : c)) })
+}
+
+export function setScopeChannel(index: number, patch: Partial<ScopeChannel>) {
+  const { scope } = get()
+  set({ scope: { ...scope, channels: scope.channels.map((c, i) => (i === index ? { ...c, ...patch } : c)) } })
+}
+
+/** Changes the sample rate, and the duration if the device can't record it at that rate. */
+export function setSamplerate(samplerate: number) {
+  const { devices, deviceId, duration } = get()
+  set({ samplerate, duration: fitDuration(duration, devices.find((d) => d.id === deviceId), samplerate) })
 }
 
 export function setPulseTrigger(pulseTrigger: PulseTrigger | null) {

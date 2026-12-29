@@ -133,6 +133,17 @@ When a connected device advertises a programmable input voltage threshold range 
 - **WHEN** a user selects 1.8 V on a SLogic16U3 and restarts Edgewise
 - **THEN** the Threshold selector restores 1.8 V and configures the SLogic16U3 threshold DAC accordingly on the next capture
 
+### Requirement: Oscilloscope front end
+A device with an analog front end SHALL report its analog channel names, its ranges in mV per division and the longest capture it can record. For such a device the TopBar SHALL offer a range, a coupling (DC, AC or GND) and a probe factor (×1, ×10 or ×100) for each analog channel, SHALL show ranges and voltages at the probe tip, and SHALL keep these settings across launches. The duration list SHALL offer only durations the device can record at the selected sample rate, plus one that fills its memory. When a new sample rate or device makes the chosen duration impossible, the system SHALL choose the next shorter duration offered, or the shortest one if none is shorter.
+
+#### Scenario: Sample rate goes up
+- **WHEN** 10 ms is chosen at 25 MS/s on a scope that records 2,097,072 samples, and the user picks 1 GS/s
+- **THEN** the duration becomes 1 ms
+
+#### Scenario: Ten times probe
+- **WHEN** CH1 is set to 1 V/div at the scope's input and the user picks a ×10 probe
+- **THEN** the range is shown as 10 V/div and captured voltages are multiplied by 10
+
 ### Requirement: Sigrok scan
 The system SHALL scan through `sigrok-cli` only for the sigrok drivers on an allow-list of logic-analyzer drivers that the found `sigrok-cli` also reports. The allow-list SHALL contain `fx2lafw`, so an FX2 board is offered both through its native driver and through `sigrok-cli`, and the user can choose either. The allow-list SHALL NOT contain sigrok's `demo` driver. A comma-separated list of driver names in the `EDGEWISE_SIGROK_DRIVERS` environment variable SHALL be added to the allow-list. The scan SHALL run at launch and when the user asks for a rescan, and never as part of the regular device refresh. Its result SHALL be kept and reused by every device listing until the next scan. A driver whose scan takes longer than 10 seconds SHALL be treated as having found nothing, and the rest of the scan SHALL still complete.
 

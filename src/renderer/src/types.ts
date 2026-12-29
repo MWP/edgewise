@@ -19,6 +19,38 @@ export interface DeviceInfo {
   needsWinusbDriver?: boolean
   /** Software-adjustable logic threshold range (e.g. Sipeed SLogic16U3 0.0–6.0 V). */
   voltageThreshold?: VoltageThresholdSpec | null
+  /** Analog front end, when the device is an oscilloscope with its own memory and trigger. */
+  scope?: ScopeSpec | null
+}
+
+export interface ScopeSpec {
+  channels: string[]
+  /** Ranges in mV per division at the scope's input. */
+  rangesMv: number[]
+  /** Longest capture, in samples. */
+  maxSamples: number
+}
+
+export type Coupling = 'dc' | 'ac' | 'gnd'
+
+export interface ScopeChannel {
+  /** Range in mV per division at the scope's input, so without the probe's attenuation. */
+  rangeMv: number
+  coupling: Coupling
+  /** Attenuation of the probe: 1, 10, 100. */
+  probe: number
+}
+
+export interface AnalogTrigger {
+  channel: number
+  rising: boolean
+  /** Volts at the probe tip. */
+  level: number
+}
+
+export interface ScopeSettings {
+  channels: ScopeChannel[]
+  trigger: AnalogTrigger | null
 }
 
 export type WinUsbInstallStatus =
