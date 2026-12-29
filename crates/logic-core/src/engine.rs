@@ -205,6 +205,41 @@ impl Default for Engine {
     }
 }
 
+/// A scope left open would be locked for other programs, and may not start again.
+#[cfg(feature = "hardware")]
+impl Drop for Engine {
+    fn drop(&mut self) {
+        self.shutdown();
+    }
+}
+
+/// One capture of a device with its own memory and trigger.
+fn run_block(
+    driver: &mut dyn devices::Driver,
+    opts: &StartOptions,
+    cap: &Capture,
+    status: &Mutex<Status>,
+    stop: &AtomicBool,
+) -> Result<(), String> {
+    let req = devices::BlockRequest {
+        samplerate: opts.samplerate,
+        samples: opts.sample_limit,
+        trigger: &opts.trigger,
+        pulse_trigger: opts.pulse_trigger.as_ref(),
+        pretrigger: opts.pretrigger,
+    };
+    let armed = || status.lock().state = if opts.trigger.is_empty() { AcqState::Running } else { AcqState::Waiting };
+    let progress = |m: &str| status.lock().message = m.to_string();
+    if let Some(block) = driver.capture_block(&req, stop, &armed, &progress)? {
+        for (ch, samples) in block.analog.iter().enumerate() {
+            cap.append_analog(ch, samples);
+        }
+        cap.append(&block.digital);
+        cap.set_trigger(block.trigger);
+    }
+    Ok(())
+}
+
 impl Engine {
     pub fn new() -> Engine {
         let initial = Arc::new(Capture::new(1_000_000, 8));
@@ -356,7 +391,8 @@ impl Engine {
             driver.set_voltage_threshold(v);
         }
         let channels = driver.channels();
-        let analog_names = driver.analog_channels();
+        let block = driver.block_mode();
+        let analog_names = if block { driver.block_analog_channels(opts.samplerate) } else { driver.analog_channels() };
         let cap = Arc::new(Capture::new(opts.samplerate, channels));
         if !analog_names.is_empty() {
             cap.set_analog_channels(analog_names, "V");
@@ -372,6 +408,15 @@ impl Engine {
         let status = self.status.clone();
         let stop2 = stop.clone();
         let run_acq = move || {
+            if block {
+                let res = run_block(driver.as_mut(), &opts, &cap, &status, &stop2);
+                let mut st = status.lock();
+                (st.state, st.message) = match res {
+                    Ok(()) => (AcqState::Done, String::new()),
+                    Err(e) => (AcqState::Error, e),
+                };
+                return;
+            }
             let unit = unitsize_for_channels(channels);
             let (pre_samples, capped) = pretrigger_samples(opts.pretrigger_time, opts.samplerate, unit);
             let capped = capped && opts.sample_limit == 0;
@@ -442,6 +487,13 @@ impl Engine {
             a.stop.store(true, Ordering::Relaxed);
             let _ = a.thread.join();
         }
+    }
+
+    /// Stop, and close devices that stay open between captures.
+    #[cfg(feature = "hardware")]
+    pub fn shutdown(&self) {
+        self.stop();
+        devices::mso9200::release();
     }
 
     /// Swap in an empty capture and go back to `idle`. Ignored while a capture is in progress.
@@ -1510,7 +1562,9 @@ esac"#,
         let ids: Vec<String> = list.iter().map(|d| d.id.clone()).collect();
         let n = ids.len();
         assert_eq!(ids[n - 2..], ["sigrok:ols:/dev/ttyACM0", devices::demo::ID]);
-        assert!(ids[..n - 2].iter().all(|i| i.starts_with("fx2:") || i.starts_with("saleae:")));
+        // Whatever is plugged in while testing.
+        let native = ["fx2:", "saleae:", "slogic:", "mso9200:", "pico:"];
+        assert!(ids[..n - 2].iter().all(|i| native.iter().any(|p| i.starts_with(p))), "{ids:?}");
         assert_eq!(list[n - 2].default_samplerate, 20_000_000);
 
         for _ in 0..3 {

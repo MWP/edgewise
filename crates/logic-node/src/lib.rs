@@ -245,6 +245,12 @@ impl Engine {
         self.inner.set_firmware_dirs(dirs.into_iter().map(PathBuf::from).collect());
     }
 
+    /// Stops and closes devices that stay open between captures. Call before the app quits.
+    #[napi]
+    pub fn shutdown(&self) {
+        self.inner.shutdown();
+    }
+
     /// Copies Saleae Logic 8 firmware out of an installed Saleae Logic 2. Call only
     /// after the user has agreed to it. Returns the number of files written.
     #[napi]

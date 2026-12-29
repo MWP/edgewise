@@ -31,9 +31,11 @@ describe('Linux udev rules', () => {
     const saleae = read(`${devices}/saleae.rs`)
     const slogic = read(`${devices}/slogic.rs`)
     const [sipeed] = hex(rustConst(slogic, 'VID_SIPEED'))
+    const mso = read(`${devices}/mso9200.rs`)
     const expected = [
       ...fx2,
       `${hex(rustConst(saleae, 'VID_SALEAE'))[0]}:${hex(rustConst(saleae, 'PID_LOGIC_8'))[0]}`,
+      `${hex(rustConst(mso, 'VID'))[0]}:${hex(rustConst(mso, 'PID'))[0]}`,
       ...['PID_COMBO8', 'PID_COMBO8_OLD', 'PID_16U3'].map((pid) => `${sipeed}:${hex(rustConst(slogic, pid))[0]}`)
     ]
     expect(ids(usb)).toEqual(expected.sort())

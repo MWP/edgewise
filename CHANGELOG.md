@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **Link Instruments MSO-9212**: Native driver for this mixed-signal oscilloscope (CH1, CH2, D0–D11), with hardware triggers on the logic inputs. The user supplies its FPGA image, `mso9212.bit`.
+
 ## v1.0.0-beta.10 — 14 New Clean-Room MIT Rust Decoders & Zero-GPL Web Custom JS Plugins
 
 Expands Edgewise's built-in clean-room MIT Rust decoder library from **24 → 38 decoders (25 base + 13 stacked)** across Desktop, standalone CLI, and WASM Web Viewer, and introduces a **100% MIT, zero-GPL Custom JS decoder Web Worker runtime** in `/viewer/` (closes `#220`).

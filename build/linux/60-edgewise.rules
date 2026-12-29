@@ -26,6 +26,8 @@ ATTR{idVendor}=="21a9", ATTR{idProduct}=="1004", TAG+="uaccess"
 ATTR{idVendor}=="359f", ATTR{idProduct}=="3000", TAG+="uaccess"
 ATTR{idVendor}=="359f", ATTR{idProduct}=="0300", TAG+="uaccess"
 ATTR{idVendor}=="359f", ATTR{idProduct}=="3031", TAG+="uaccess"
+# Link Instruments MSO-9212
+ATTR{idVendor}=="3195", ATTR{idProduct}=="0030", TAG+="uaccess"
 GOTO="edgewise_end"
 
 LABEL="edgewise_tty"

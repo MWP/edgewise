@@ -4,6 +4,8 @@ pub mod demo;
 #[cfg(feature = "hardware")]
 pub mod fx2lafw;
 #[cfg(feature = "hardware")]
+pub mod mso9200;
+#[cfg(feature = "hardware")]
 pub mod pico;
 #[cfg(feature = "hardware")]
 pub mod saleae;
@@ -12,6 +14,7 @@ pub mod sigrok;
 #[cfg(feature = "hardware")]
 pub mod slogic;
 
+use crate::trigger::{PulseTrigger, TriggerTerm};
 use serde::Serialize;
 #[cfg(feature = "hardware")]
 use std::path::PathBuf;
@@ -47,6 +50,24 @@ pub struct DeviceInfo {
     pub voltage_threshold: Option<VoltageThresholdSpec>,
 }
 
+/// What to record, for devices with their own memory and trigger.
+pub struct BlockRequest<'a> {
+    pub samplerate: u64,
+    /// 0 = as many as fit.
+    pub samples: u64,
+    pub trigger: &'a [TriggerTerm],
+    pub pulse_trigger: Option<&'a PulseTrigger>,
+    /// Share of the samples before the trigger, 0 to 1.
+    pub pretrigger: f64,
+}
+
+/// One finished record of a device with its own memory.
+pub struct Block {
+    pub digital: Vec<u8>,
+    pub analog: Vec<Vec<f32>>,
+    pub trigger: Option<u64>,
+}
+
 pub trait Driver: Send {
     fn channels(&self) -> usize;
     /// Optional analog channel names streamed alongside digital channels.
@@ -73,6 +94,25 @@ pub trait Driver: Send {
         progress: &dyn Fn(&str),
     ) -> Result<(), String> {
         self.acquire(samplerate, sink, stop, progress)
+    }
+    /// True for a device that records into its own memory with its own trigger.
+    /// It is used through `capture_block` instead of `acquire`.
+    fn block_mode(&self) -> bool {
+        false
+    }
+    /// Analog channels available in block mode at this sample rate.
+    fn block_analog_channels(&self, _samplerate: u64) -> Vec<String> {
+        Vec::new()
+    }
+    /// Record one block; `None` when stopped. Calls `armed` once recording has started.
+    fn capture_block(
+        &mut self,
+        _req: &BlockRequest,
+        _stop: &AtomicBool,
+        _armed: &dyn Fn(),
+        _progress: &dyn Fn(&str),
+    ) -> Result<Option<Block>, String> {
+        Err("This device streams".into())
     }
 }
 
@@ -176,6 +216,7 @@ pub fn list(fw_dirs: &[PathBuf], sigrok: &[sigrok::SigrokDevice]) -> Vec<DeviceI
     let mut v = fx2lafw::scan(fw_dirs);
     v.extend(saleae::scan(fw_dirs));
     v.extend(slogic::scan());
+    v.extend(mso9200::scan(fw_dirs));
     v.extend(pico::scan());
     v.extend(sigrok.iter().map(|d| d.info.clone()));
     v.push(demo::info());
@@ -200,6 +241,9 @@ pub fn open(id: &str, fw_dirs: &[PathBuf], sigrok: &[sigrok::SigrokDevice]) -> R
     }
     if id.starts_with("slogic:") {
         return Ok(Box::new(slogic::SLogic::new(id)?));
+    }
+    if id.starts_with("mso9200:") {
+        return Ok(Box::new(mso9200::Mso9200::new(id, fw_dirs.to_vec())?));
     }
     if id.starts_with("pico:") {
         return pico::open(id);
