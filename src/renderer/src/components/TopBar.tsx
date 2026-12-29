@@ -85,6 +85,9 @@ export function TopBar() {
   const status = useStore((s) => s.status)
   const dev = devices.find((d) => d.id === deviceId)
   const busy = isBusy(status)
+  const repeat = useStore((s) => s.repeat)
+  // A repeating run takes new settings as it goes; Repeat itself can't change meanwhile.
+  const locked = busy && !(repeat && dev?.scope)
   const readOnly = Boolean(bridge.readOnly)
 
   if (readOnly) {
@@ -197,7 +200,7 @@ export function TopBar() {
 
         <label className="field">
           <span className="field-label">Sample rate</span>
-          <select value={samplerate} onChange={(e) => setSamplerate(Number(e.target.value))} disabled={busy}>
+          <select value={samplerate} onChange={(e) => setSamplerate(Number(e.target.value))} disabled={locked}>
             {(dev?.samplerates ?? [samplerate]).map((r) => (
               <option key={r} value={r}>
                 {fmtRate(r)}
@@ -208,7 +211,7 @@ export function TopBar() {
 
         <label className="field">
           <span className="field-label">Duration</span>
-          <select value={duration} onChange={(e) => set({ duration: Number(e.target.value) })} disabled={busy}>
+          <select value={duration} onChange={(e) => set({ duration: Number(e.target.value) })} disabled={locked}>
             {durationsFor(dev, samplerate).map((d) => (
               <option key={d} value={d}>
                 {d > 0
@@ -228,7 +231,7 @@ export function TopBar() {
               data-testid="threshold-select"
               value={voltageThreshold.toFixed(1)}
               onChange={(e) => set({ voltageThreshold: Number(e.target.value) })}
-              disabled={busy}
+              disabled={locked}
             >
               {thresholdOptions(dev.voltageThreshold.min, dev.voltageThreshold.max, dev.voltageThreshold.step).map((v) => {
                 const key = v.toFixed(1)
@@ -242,7 +245,7 @@ export function TopBar() {
           </label>
         )}
 
-        {dev?.scope && <ScopeChip spec={dev.scope} busy={busy} />}
+        {dev?.scope && <ScopeChip spec={dev.scope} locked={locked} />}
         <TriggerChip />
         <GlitchFilterChip busy={busy} />
         {missingSamplerate && status.samples > 0 && <SamplerateOverrideChip busy={busy} />}
@@ -620,7 +623,7 @@ function GlitchFilterChip({ busy }: { busy: boolean }) {
 const COUPLING_LABEL: Record<Coupling, string> = { dc: 'DC', ac: 'AC', gnd: 'GND' }
 
 /** Range, coupling and probe of an oscilloscope's analog channels. */
-function ScopeChip({ spec, busy }: { spec: ScopeSpec; busy: boolean }) {
+function ScopeChip({ spec, locked }: { spec: ScopeSpec; locked: boolean }) {
   const settings = useStore((s) => s.scope.channels)
   const [open, setOpen] = useState(false)
   const ref = useRef<HTMLDivElement>(null)
@@ -636,7 +639,7 @@ function ScopeChip({ spec, busy }: { spec: ScopeSpec; busy: boolean }) {
   return (
     <div className="field scope" ref={ref}>
       <span className="field-label">Volts / div</span>
-      <button className="chip" data-testid="scope-chip" onClick={() => setOpen(!open)} disabled={busy}>
+      <button className="chip" data-testid="scope-chip" onClick={() => setOpen(!open)} disabled={locked}>
         {channels.map(({ c }) => fmtRange(c)).join(' · ')}
       </button>
       {open && (

@@ -126,3 +126,14 @@ For a device that records into its own memory, the UI SHALL offer a "Repeat" swi
 #### Scenario: Decoders during a repeating run
 - **WHEN** a decoder is still working on one capture when the next arrives
 - **THEN** it finishes first, and the last capture is decoded when the run stops
+
+### Requirement: Settings during a repeating run
+During a repeating run the user SHALL be able to change the sample rate, duration, threshold, analog channel settings, trigger and pre-trigger share. A change SHALL apply from the next capture, also when the run is waiting for a trigger. When the device can't do the new settings, the run SHALL go on with the previous ones and the UI SHALL say why. A new sample rate or duration SHALL show the whole capture again. The device and the Repeat switch SHALL stay locked.
+
+#### Scenario: Trigger level the signal never reaches
+- **WHEN** a run waits for a trigger level the signal never reaches, and the user sets one it does reach
+- **THEN** captures continue without pressing Start
+
+#### Scenario: Setting the device refuses
+- **WHEN** the user sets a trigger level outside the channel's range during a repeating run
+- **THEN** a message names the usable range and captures continue with the previous level

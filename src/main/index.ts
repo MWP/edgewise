@@ -26,7 +26,7 @@ const engine = new Engine()
 
 // Methods the renderer may call. Everything else stays in the main process.
 const ENGINE_METHODS = new Set([
-  'listDevices', 'rescanDevices', 'sigrokStatus', 'start', 'stop', 'clear', 'setGlitchFilter', 'setSamplerate', 'status',
+  'listDevices', 'rescanDevices', 'sigrokStatus', 'start', 'update', 'stop', 'clear', 'setGlitchFilter', 'setSamplerate', 'status',
   'render', 'samples', 'analogRender', 'analogSamples', 'analogValueAt', 'analogRange', 'measure', 'findEdge', 'burstAt',
   'channelStats', 'autoDetect', 'autoDetectWithNames', 'detectUartBaud', 'findAnomalies', 'diagnosticReport',
   'addDecoder', 'updateDecoder', 'removeDecoder', 'decode', 'decoderRows', 'decoderBusy', 'decoderFrames',

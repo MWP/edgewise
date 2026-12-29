@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- **Link Instruments MSO-9212**: Native driver for this mixed-signal oscilloscope (CH1, CH2, D0–D11), with range, coupling and probe settings and hardware triggers on the analog and logic inputs. Repeated captures keep the screen updating until you press Stop. Durations longer than its memory are not offered. The user supplies its FPGA image, `mso9212.bit`.
+- **Link Instruments MSO-9212**: Native driver for this mixed-signal oscilloscope (CH1, CH2, D0–D11), with range, coupling and probe settings and hardware triggers on the analog and logic inputs. Repeated captures keep the screen updating until you press Stop, and take new settings as they run. Durations longer than its memory are not offered. The user supplies its FPGA image, `mso9212.bit`.
 
 ## v1.0.0-beta.10 — 14 New Clean-Room MIT Rust Decoders & Zero-GPL Web Custom JS Plugins
 

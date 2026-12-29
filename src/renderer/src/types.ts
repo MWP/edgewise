@@ -117,6 +117,8 @@ export interface Status {
   analogChannels?: AnalogChannelMeta[]
   /** Captures finished by the current or last repeating run. */
   frames?: number
+  /** Why a repeating run kept its settings instead of taking the latest ones. */
+  rejected?: string | null
 }
 
 export interface Annotation {

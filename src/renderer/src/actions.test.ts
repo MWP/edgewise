@@ -26,6 +26,7 @@ vi.mock('./api', () => ({
     addDecoder: vi.fn(),
     decoderRows: vi.fn(),
     decode: vi.fn(),
+    update: vi.fn().mockResolvedValue(undefined),
     removeDecoder: vi.fn(),
     status: vi.fn(),
     autoDetect: vi.fn(),
@@ -67,6 +68,8 @@ import {
   openDroppedFile,
   openDroppedFiles,
   pageBy,
+  setAnalogTrigger,
+  setSamplerate,
   pollStatus,
   refreshDevices,
   removeBookmark,
@@ -373,6 +376,50 @@ describe('refreshDevices with rescan', () => {
     const s = useStore.getState()
     expect(s.deviceId).toBe(demo.id)
     expect(s.devices.map((d) => d.id)).toEqual([dslogic.id, demo.id])
+  })
+})
+
+describe('settings during a repeating run', () => {
+  const scopeDev = { id: 'mso9200:1', name: 'M', driver: 'mso9200', channels: 8, samplerates: [1_000_000, 2_000_000], defaultSamplerate: 1_000_000, note: null, missingFirmware: null, scope: { channels: ['CH1', 'CH2'], rangesMv: [500, 1000], maxSamples: 2_000_000 } }
+  const begin = async (repeat: boolean) => {
+    useStore.setState({ devices: [scopeDev], deviceId: scopeDev.id, deviceConnected: true, samplerate: 1_000_000, duration: 0.001, repeat, linuxUdevPromptDeviceId: null, driverPromptDeviceId: null })
+    vi.mocked(engine.status).mockResolvedValue(status({ state: 'waiting' }))
+    await startCapture()
+    vi.mocked(engine.update).mockClear()
+  }
+
+  it('sends changes once they settle, and only real ones', async () => {
+    vi.useFakeTimers()
+    try {
+      await begin(true)
+      setAnalogTrigger({ channel: 0, rising: true, level: 1 })
+      setAnalogTrigger({ channel: 0, rising: true, level: 1.2 })
+      vi.advanceTimersByTime(200)
+      expect(engine.update).toHaveBeenCalledTimes(1)
+      expect(vi.mocked(engine.update).mock.calls[0][0]).toMatchObject({ repeat: true, scope: { trigger: { level: 1.2 } } })
+      updateChannel(0, { name: 'CLK' })
+      vi.advanceTimersByTime(200)
+      expect(engine.update).toHaveBeenCalledTimes(1)
+      useStore.setState({ follow: false })
+      setSamplerate(2_000_000)
+      vi.advanceTimersByTime(200)
+      expect(engine.update).toHaveBeenCalledTimes(2)
+      expect(useStore.getState().follow).toBe(true)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('sends nothing during a single capture', async () => {
+    vi.useFakeTimers()
+    try {
+      await begin(false)
+      setAnalogTrigger({ channel: 1, rising: true, level: 0.5 })
+      vi.advanceTimersByTime(200)
+      expect(engine.update).not.toHaveBeenCalled()
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })
 

@@ -287,6 +287,13 @@ impl Engine {
         self.inner.start(from_json(opts)?).map_err(err)
     }
 
+    /// New settings for a repeating run.
+    #[napi]
+    pub fn update(&self, opts: Value) -> Result<()> {
+        self.inner.update(from_json(opts)?);
+        Ok(())
+    }
+
     #[napi]
     pub fn stop(&self) {
         self.inner.stop();

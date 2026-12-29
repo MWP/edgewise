@@ -32,6 +32,7 @@ export function StatusBar() {
         <>
           <span className="sep" />
           <span className="mono">capture {s.frames}</span>
+          {s.message && <span className="muted">{s.message}</span>}
         </>
       )}
       {s.glitchFilter > 0 && (

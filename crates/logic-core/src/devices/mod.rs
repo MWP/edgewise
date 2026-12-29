@@ -164,6 +164,10 @@ pub trait Driver: Send {
     fn block_analog_channels(&self, _samplerate: u64) -> Vec<String> {
         Vec::new()
     }
+    /// Whether `capture_block` can do this, without touching the device.
+    fn check_block(&self, _req: &BlockRequest) -> Result<(), String> {
+        Ok(())
+    }
     /// Record one block; `None` when stopped. Calls `waiting` when
     /// recording has started, and again when it begins or stops waiting for a trigger.
     fn capture_block(

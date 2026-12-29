@@ -102,6 +102,19 @@ interface Bridge {
   platform: string
 }
 
+export interface StartOptions {
+  deviceId: string
+  samplerate: number
+  sampleLimit: number
+  trigger: { channel: number; condition: string }[]
+  pulseTrigger?: PulseTrigger | null
+  pretrigger: number
+  pretriggerTime: number
+  voltageThreshold?: number
+  scope?: ScopeSettings
+  repeat?: boolean
+}
+
 declare global {
   interface Window {
     edgewise: Bridge
@@ -117,18 +130,9 @@ export const engine = {
   /** Full scan including sigrok-cli; can take seconds. */
   rescanDevices: (): Promise<DeviceInfo[]> => call('rescanDevices'),
   sigrokStatus: (): Promise<SigrokStatus> => call('sigrokStatus'),
-  start: (opts: {
-    deviceId: string
-    samplerate: number
-    sampleLimit: number
-    trigger: { channel: number; condition: string }[]
-    pulseTrigger?: PulseTrigger | null
-    pretrigger: number
-    pretriggerTime: number
-    voltageThreshold?: number
-    scope?: ScopeSettings
-    repeat?: boolean
-  }): Promise<void> => call('start', opts),
+  start: (opts: StartOptions): Promise<void> => call('start', opts),
+  /** New settings for a repeating run; ignored otherwise. */
+  update: (opts: StartOptions): Promise<void> => call('update', opts),
   stop: (): Promise<void> => call('stop'),
   /** Discards the capture and goes back to idle; ignored while capturing. */
   clear: (): Promise<void> => call('clear'),

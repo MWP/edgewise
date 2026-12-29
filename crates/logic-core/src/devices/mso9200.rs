@@ -234,6 +234,37 @@ fn analog_trigger(t: &AnalogTrigger, channels: &[ScopeChannel; 2], rate: &Rate) 
     Ok(HwTrigger::Analog { channel: t.channel as u8, rising: t.rising, code: code as u8 })
 }
 
+/// Checks a request and works out what to tell the hardware.
+fn prepare(req: &BlockRequest) -> Result<(&'static Rate, [ScopeChannel; 2], HwTrigger, Plan), String> {
+    let rate = RATES
+        .iter()
+        .find(|r| r.hz == req.samplerate)
+        .ok_or_else(|| format!("The {NAME} has no sample rate of {} Hz", req.samplerate))?;
+    if req.pulse_trigger.is_some() {
+        return Err(format!("Pulse-width triggers are not available on the {NAME}."));
+    }
+    let channel = |i: usize| req.scope.channels.get(i).copied().unwrap_or_default();
+    let channels = [channel(0), channel(1)];
+    for (i, c) in channels.iter().enumerate() {
+        expander_code(c)?;
+        if !(c.probe.is_finite() && c.probe > 0.0) {
+            return Err(format!("Bad probe factor for CH{}", i + 1));
+        }
+    }
+    let trig = match (&req.scope.trigger, req.trigger) {
+        (Some(_), [_, ..]) => {
+            return Err(format!("The {NAME} can trigger on an analog channel or on logic channels, not on both."));
+        }
+        (Some(t), []) => analog_trigger(t, &channels, rate)?,
+        (None, terms) => hw_trigger(terms)?,
+    };
+    // "Until stopped" records as much as the memory holds.
+    let len = if req.samples == 0 { MAX_SAMPLES } else { req.samples };
+    let len = usize::try_from(len).unwrap_or(usize::MAX - HEAD).min(usize::MAX - HEAD);
+    let p = plan(rate, len, req.pretrigger, matches!(trig, HwTrigger::Logic { .. }))?;
+    Ok((rate, channels, trig, p))
+}
+
 /// Trigger as the scope's hardware can do it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum HwTrigger {
@@ -903,6 +934,10 @@ impl Driver for Mso9200 {
         (1..=n).map(|i| format!("CH{i}")).collect()
     }
 
+    fn check_block(&self, req: &BlockRequest) -> Result<(), String> {
+        prepare(req).map(|_| ())
+    }
+
     fn capture_block(
         &mut self,
         req: &BlockRequest,
@@ -910,32 +945,7 @@ impl Driver for Mso9200 {
         waiting: &dyn Fn(bool),
         progress: &dyn Fn(&str),
     ) -> Result<Option<Block>, String> {
-        let rate = RATES
-            .iter()
-            .find(|r| r.hz == req.samplerate)
-            .ok_or_else(|| format!("The {NAME} has no sample rate of {} Hz", req.samplerate))?;
-        if req.pulse_trigger.is_some() {
-            return Err(format!("Pulse-width triggers are not available on the {NAME}."));
-        }
-        let channel = |i: usize| req.scope.channels.get(i).copied().unwrap_or_default();
-        let channels = [channel(0), channel(1)];
-        for (i, c) in channels.iter().enumerate() {
-            expander_code(c)?;
-            if !(c.probe.is_finite() && c.probe > 0.0) {
-                return Err(format!("Bad probe factor for CH{}", i + 1));
-            }
-        }
-        let trig = match (&req.scope.trigger, req.trigger) {
-            (Some(_), [_, ..]) => {
-                return Err(format!("The {NAME} can trigger on an analog channel or on logic channels, not on both."));
-            }
-            (Some(t), []) => analog_trigger(t, &channels, rate)?,
-            (None, terms) => hw_trigger(terms)?,
-        };
-        // "Until stopped" records as much as the memory holds.
-        let len = if req.samples == 0 { MAX_SAMPLES } else { req.samples };
-        let len = usize::try_from(len).unwrap_or(usize::MAX - HEAD).min(usize::MAX - HEAD);
-        let p = plan(rate, len, req.pretrigger, matches!(trig, HwTrigger::Logic { .. }))?;
+        let (rate, channels, trig, p) = prepare(req)?;
 
         let kept = OPEN.lock().take().filter(|(id, _)| *id == self.id);
         let mut scope = match kept {

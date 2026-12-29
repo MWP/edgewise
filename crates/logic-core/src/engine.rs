@@ -92,6 +92,8 @@ pub struct Status {
     pub analog_channels: Vec<AnalogChannelMeta>,
     /// Captures finished by the current or last repeating run.
     pub frames: u64,
+    /// Why a repeating run kept its settings instead of taking the latest ones.
+    pub rejected: Option<String>,
     /// When a repeating capture started waiting for its trigger again.
     #[serde(skip)]
     armed_at: Option<std::time::Instant>,
@@ -141,8 +143,19 @@ pub struct DecoderFrames {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+/// How the engine talks to a running acquisition.
+#[derive(Default)]
+struct Control {
+    stop: AtomicBool,
+    /// Ends the capture a repeating run is working on, to look at `stop` and `next`.
+    poke: AtomicBool,
+    /// New settings for a repeating run.
+    next: Mutex<Option<StartOptions>>,
+}
+
 struct Acquisition {
-    stop: Arc<AtomicBool>,
+    control: Arc<Control>,
+    repeat: bool,
     thread: JoinHandle<()>,
 }
 
@@ -231,6 +244,17 @@ const FRAME_TIME: std::time::Duration = std::time::Duration::from_millis(45);
 /// A repeating capture that gets no trigger for this long is shown as waiting.
 const SHOW_WAITING: std::time::Duration = std::time::Duration::from_millis(500);
 
+fn block_request(opts: &StartOptions) -> devices::BlockRequest<'_> {
+    devices::BlockRequest {
+        samplerate: opts.samplerate,
+        samples: opts.sample_limit,
+        trigger: &opts.trigger,
+        pulse_trigger: opts.pulse_trigger.as_ref(),
+        pretrigger: opts.pretrigger,
+        scope: &opts.scope,
+    }
+}
+
 /// Runs a device that records into its own memory. `cap` receives a single capture;
 /// a repeating run hands each finished capture to `publish` instead.
 fn run_block(
@@ -238,17 +262,10 @@ fn run_block(
     opts: &StartOptions,
     cap: &Capture,
     status: &Mutex<Status>,
-    stop: &AtomicBool,
+    control: &Control,
     publish: &dyn Fn(Arc<Capture>),
 ) -> Result<(), String> {
-    let req = devices::BlockRequest {
-        samplerate: opts.samplerate,
-        samples: opts.sample_limit,
-        trigger: &opts.trigger,
-        pulse_trigger: opts.pulse_trigger.as_ref(),
-        pretrigger: opts.pretrigger,
-        scope: &opts.scope,
-    };
+    let Control { stop, poke, next } = control;
     let waiting = |waiting: bool| {
         let mut st = status.lock();
         if st.frames > 0 {
@@ -267,32 +284,50 @@ fn run_block(
         cap.set_trigger(block.trigger);
     };
     if !opts.repeat {
-        if let Some(block) = driver.capture_block(&req, stop, &waiting, &progress)? {
+        if let Some(block) = driver.capture_block(&block_request(opts), stop, &waiting, &progress)? {
             fill(cap, block);
         }
         return Ok(());
     }
-    while !stop.load(Ordering::Relaxed) {
+    let mut opts = opts.clone();
+    loop {
+        // Cleared before looking, so a change made from here on ends the capture below.
+        poke.store(false, Ordering::SeqCst);
+        if stop.load(Ordering::SeqCst) {
+            return Ok(());
+        }
+        let new = next.lock().take();
+        if let Some(new) = new {
+            let checked = driver.check_block(&block_request(&new));
+            if checked.is_ok() {
+                if let Some(v) = new.voltage_threshold {
+                    driver.set_voltage_threshold(v);
+                }
+                opts = new;
+            }
+            let mut st = status.lock();
+            st.rejected = checked.err();
+            st.armed_at = None;
+        }
         let started = std::time::Instant::now();
-        let Some(block) = driver.capture_block(&req, stop, &waiting, &progress)? else { break };
-        let next = Capture::new(opts.samplerate, driver.channels());
+        let Some(block) = driver.capture_block(&block_request(&opts), poke, &waiting, &progress)? else { continue };
+        let done = Capture::new(opts.samplerate, driver.channels());
         let names = driver.block_analog_channels(opts.samplerate);
         if !names.is_empty() {
-            next.set_analog_channels(names, "V");
+            done.set_analog_channels(names, "V");
         }
-        fill(&next, block);
-        publish(Arc::new(next));
+        fill(&done, block);
+        publish(Arc::new(done));
         {
             let mut st = status.lock();
             st.frames += 1;
             st.state = AcqState::Running;
             st.armed_at = None;
         }
-        while started.elapsed() < FRAME_TIME && !stop.load(Ordering::Relaxed) {
+        while started.elapsed() < FRAME_TIME && !poke.load(Ordering::Relaxed) {
             std::thread::sleep(std::time::Duration::from_millis(2));
         }
     }
-    Ok(())
 }
 
 impl Engine {
@@ -459,15 +494,17 @@ impl Engine {
             st.message.clear();
             st.pretrigger_kept = None;
             st.frames = 0;
+            st.rejected = None;
             st.armed_at = None;
         }
-        let stop = Arc::new(AtomicBool::new(false));
+        let control = Arc::new(Control::default());
+        let repeat = block && opts.repeat;
         let status = self.status.clone();
-        let stop2 = stop.clone();
+        let control2 = control.clone();
         let (shown_raw, shown, shown_id) = (self.raw_capture.clone(), self.capture.clone(), self.capture_id.clone());
         let run_acq = move || {
             if block {
-                let res = run_block(driver.as_mut(), &opts, &cap, &status, &stop2, &|next| {
+                let res = run_block(driver.as_mut(), &opts, &cap, &status, &control2, &|next| {
                     *shown_raw.lock() = next.clone();
                     *shown.lock() = next;
                     shown_id.fetch_add(1, Ordering::Relaxed);
@@ -514,7 +551,7 @@ impl Engine {
                 more
             };
             let progress = |m: &str| status.lock().message = m.to_string();
-            let res = driver.acquire_mixed(opts.samplerate, &mut sink, &mut analog_sink, &stop2, &progress);
+            let res = driver.acquire_mixed(opts.samplerate, &mut sink, &mut analog_sink, &control2.stop, &progress);
             let mut st = status.lock();
             match res {
                 Ok(()) => {
@@ -533,11 +570,11 @@ impl Engine {
                 .name("acquisition".into())
                 .spawn(run_acq)
                 .map_err(|e| e.to_string())?;
-            *self.acq.lock() = Some(Acquisition { stop, thread });
+            *self.acq.lock() = Some(Acquisition { control, repeat, thread });
         }
         #[cfg(target_arch = "wasm32")]
         {
-            let _ = stop;
+            let _ = (control, repeat);
             run_acq();
         }
         Ok(())
@@ -546,9 +583,23 @@ impl Engine {
     pub fn stop(&self) {
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(a) = self.acq.lock().take() {
-            a.stop.store(true, Ordering::Relaxed);
+            a.control.stop.store(true, Ordering::SeqCst);
+            a.control.poke.store(true, Ordering::SeqCst);
             let _ = a.thread.join();
         }
+    }
+
+    /// New settings for a repeating run, used from its next capture on. Settings the
+    /// device can't do are left out and explained in `Status::rejected`. Ignored when
+    /// no such run is in progress; the device itself can't be changed.
+    pub fn update(&self, opts: StartOptions) {
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(a) = self.acq.lock().as_ref().filter(|a| a.repeat) {
+            *a.control.next.lock() = Some(opts);
+            a.control.poke.store(true, Ordering::SeqCst);
+        }
+        #[cfg(target_arch = "wasm32")]
+        let _ = opts;
     }
 
     /// Stop, and close devices that stay open between captures.
@@ -1512,9 +1563,12 @@ mod tests {
         fn block_analog_channels(&self, _: u64) -> Vec<String> {
             vec!["CH1".into()]
         }
+        fn check_block(&self, req: &devices::BlockRequest) -> Result<(), String> {
+            if req.samples > 500 { Err("too long".into()) } else { Ok(()) }
+        }
         fn capture_block(
             &mut self,
-            _: &devices::BlockRequest,
+            req: &devices::BlockRequest,
             stop: &AtomicBool,
             waiting: &dyn Fn(bool),
             _: &dyn Fn(&str),
@@ -1530,7 +1584,11 @@ mod tests {
                 }
                 std::thread::sleep(std::time::Duration::from_millis(1));
             }
-            Ok(Some(devices::Block { digital: vec![self.n; 100], analog: vec![vec![self.n as f32; 100]], trigger: Some(10) }))
+            Ok(Some(devices::Block {
+                digital: vec![self.n; req.samples as usize],
+                analog: vec![vec![self.n as f32; req.samples as usize]],
+                trigger: Some(10),
+            }))
         }
         fn acquire(
             &mut self,
@@ -1553,13 +1611,13 @@ mod tests {
     #[test]
     fn repeating_replaces_whole_captures_until_stopped() {
         let (e, opts) = (Engine::new(), repeat_opts());
-        let stop = AtomicBool::new(false);
+        let control = Control::default();
         let seen = Mutex::new(Vec::new());
         std::thread::scope(|s| {
             s.spawn(|| {
                 let empty = Capture::new(1_000_000, 8);
                 let mut scope = FakeScope { n: 0, stall_at: 4, fail: false };
-                run_block(&mut scope, &opts, &empty, &e.status, &stop, &|c| {
+                run_block(&mut scope, &opts, &empty, &e.status, &control, &|c| {
                     let snap = c.snapshot();
                     seen.lock().push((snap.get(0), snap.len, snap.analog.samples(0, 0, 100)[99], snap.meta.trigger));
                     *e.capture.lock() = c;
@@ -1578,16 +1636,60 @@ mod tests {
             // No trigger for a while: shown as waiting, with the last capture still there.
             until(&|s| s.state == AcqState::Waiting);
             assert_eq!((e.status().samples, e.snapshot().get(0)), (100, 3));
-            stop.store(true, Ordering::Relaxed);
+            control.stop.store(true, Ordering::SeqCst);
+            control.poke.store(true, Ordering::SeqCst);
         });
         assert_eq!(*seen.lock(), (1..4).map(|n| (n as u64, 100, n as f32, Some(10))).collect::<Vec<_>>());
     }
 
     #[test]
+    fn a_repeating_run_takes_new_settings_while_waiting() {
+        let (e, control) = (Engine::new(), Control::default());
+        let with = |n: u64| StartOptions { sample_limit: n, ..repeat_opts() };
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                // Captures 1 and 2 finish, 3 waits; every change starts another one.
+                let mut scope = FakeScope { n: 0, stall_at: 3, fail: false };
+                run_block(&mut scope, &with(100), &Capture::new(1_000_000, 8), &e.status, &control, &|c| *e.capture.lock() = c)
+                    .unwrap();
+            });
+            let until = |f: &dyn Fn(&Status) -> bool| {
+                let t = std::time::Instant::now();
+                while !f(&e.status()) {
+                    assert!(t.elapsed().as_secs() < 5, "{:?}", e.status());
+                    std::thread::sleep(std::time::Duration::from_millis(2));
+                }
+            };
+            let change = |n: u64| {
+                *control.next.lock() = Some(with(n));
+                control.poke.store(true, Ordering::SeqCst);
+            };
+            until(&|s| s.frames == 2);
+            change(900);
+            until(&|s| s.rejected.as_deref() == Some("too long"));
+            assert_eq!(e.status().samples, 100);
+            change(200);
+            until(&|s| s.rejected.is_none());
+            control.stop.store(true, Ordering::SeqCst);
+            control.poke.store(true, Ordering::SeqCst);
+        });
+    }
+
+    #[test]
+    fn new_settings_shape_the_next_capture() {
+        let (e, control) = (Engine::new(), Control::default());
+        *control.next.lock() = Some(StartOptions { sample_limit: 300, samplerate: 2_000_000, ..repeat_opts() });
+        let mut scope = FakeScope { n: 0, stall_at: 2, fail: true };
+        let _ = run_block(&mut scope, &repeat_opts(), &Capture::new(1_000_000, 8), &e.status, &control, &|c| *e.capture.lock() = c);
+        let st = e.status();
+        assert_eq!((st.samples, st.samplerate, st.frames), (300, 2_000_000, 1));
+    }
+
+    #[test]
     fn a_repeating_run_ends_with_the_device_error() {
-        let (st, stop) = (Mutex::new(Status::default()), AtomicBool::new(false));
+        let (st, control) = (Mutex::new(Status::default()), Control::default());
         let mut scope = FakeScope { n: 0, stall_at: 3, fail: true };
-        let res = run_block(&mut scope, &repeat_opts(), &Capture::new(1_000_000, 8), &st, &stop, &|_| {});
+        let res = run_block(&mut scope, &repeat_opts(), &Capture::new(1_000_000, 8), &st, &control, &|_| {});
         assert_eq!((res, st.lock().frames), (Err("unplugged".into()), 2));
     }
 

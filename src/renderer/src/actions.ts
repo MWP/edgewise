@@ -1,4 +1,4 @@
-import { bridge, engine } from './api'
+import { bridge, engine, type StartOptions } from './api'
 import { fmtRate, fmtTime } from './format'
 import { layoutRows, rowTrackKey } from './layout'
 import { colorForBadge, getPrimaryMarkerSample, nextMarkerBadge, resolveMarkerRange } from './markers'
@@ -389,15 +389,58 @@ export async function installLinuxUsbAccess(
   }
 }
 
+/** The capture settings as the engine takes them. */
+function startOptions(deviceId: string): StartOptions {
+  const { devices, samplerate, duration, channels, pulseTrigger, pretrigger, pretriggerTime, voltageThreshold, scope, repeat } = get()
+  const dev = devices.find((d) => d.id === deviceId)
+  return {
+    deviceId,
+    samplerate,
+    sampleLimit: duration === 0 ? 0 : Math.round(duration * samplerate),
+    trigger: channels.filter((c) => c.trigger).map((c) => ({ channel: c.index, condition: c.trigger! })),
+    ...(pulseTrigger && !dev?.scope ? { pulseTrigger } : {}),
+    pretrigger,
+    pretriggerTime,
+    ...(dev?.voltageThreshold ? { voltageThreshold } : {}),
+    ...(dev?.scope ? { scope, repeat } : {})
+  }
+}
+
+/** Settings a repeating run was last given, as JSON; `null` when no such run was started. */
+let sentOptions: string | null = null
+let updateTimer: ReturnType<typeof setTimeout> | undefined
+
+/** Passes changed settings to a repeating run, once they have settled for a moment. */
+useStore.subscribe((s, prev) => {
+  if (
+    sentOptions === null ||
+    (s.scope === prev.scope &&
+      s.channels === prev.channels &&
+      s.samplerate === prev.samplerate &&
+      s.duration === prev.duration &&
+      s.pretrigger === prev.pretrigger &&
+      s.voltageThreshold === prev.voltageThreshold)
+  )
+    return
+  clearTimeout(updateTimer)
+  updateTimer = setTimeout(() => {
+    const { status, deviceId } = get()
+    if (!isBusy(status) || !deviceId || sentOptions === null) return
+    const opts = startOptions(deviceId)
+    const json = JSON.stringify(opts)
+    if (json === sentOptions) return
+    const old = JSON.parse(sentOptions) as StartOptions
+    // The old view means nothing on another time scale.
+    if (old.samplerate !== opts.samplerate || old.sampleLimit !== opts.sampleLimit) set({ follow: true })
+    sentOptions = json
+    engine.update(opts).catch((e) => toast(String((e as Error).message ?? e)))
+  }, 150)
+})
+
 export async function startCapture() {
   const {
     deviceId,
     deviceConnected,
-    duration,
-    channels,
-    pretrigger,
-    pretriggerTime,
-    pulseTrigger,
     driverPromptDeviceId,
     linuxUdevPromptDeviceId,
     linuxUdevFallbackCmd
@@ -423,9 +466,6 @@ export async function startCapture() {
     await refreshDevices()
     activeId = get().deviceId ?? activeId
   }
-  const samplerate = get().samplerate
-  const trigger = channels.filter((c) => c.trigger).map((c) => ({ channel: c.index, condition: c.trigger! }))
-  const sampleLimit = duration === 0 ? 0 : Math.round(duration * samplerate)
   try {
     set({
       follow: true,
@@ -441,17 +481,9 @@ export async function startCapture() {
       contracts: resetContractEvaluationState(get().contracts),
       pipeline: resetPipelineReportState(get().pipeline)
     })
-    await engine.start({
-      deviceId: activeId,
-      samplerate,
-      sampleLimit,
-      trigger,
-      ...(pulseTrigger && !dev?.scope ? { pulseTrigger } : {}),
-      pretrigger,
-      pretriggerTime,
-      ...(dev?.voltageThreshold ? { voltageThreshold: get().voltageThreshold } : {}),
-      ...(dev?.scope ? { scope: get().scope, repeat: get().repeat } : {})
-    })
+    const opts = startOptions(activeId)
+    sentOptions = opts.repeat ? JSON.stringify(opts) : null
+    await engine.start(opts)
     await pollStatus()
   } catch (e) {
     const msg = String((e as Error).message ?? e)
@@ -597,6 +629,7 @@ export async function pollStatus() {
     })
     toast(s.message)
   }
+  if (s.rejected && s.rejected !== prev.rejected) toast(`${s.rejected} Still using the previous settings.`)
   if (s.pretriggerKept !== null && s.captureId !== lastKeptCaptureId) {
     lastKeptCaptureId = s.captureId
     toast(`Kept ${fmtTime(s.pretriggerKept)} before the trigger (memory limit)`)
