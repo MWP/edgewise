@@ -339,6 +339,31 @@ select {
   white-space: nowrap;
 }
 
+.topbar.compact .field-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+@media (max-width: 1200px) {
+  .topbar.compact .brand span,
+  .topbar.compact .device-note {
+    display: none;
+  }
+
+  .topbar.compact {
+    gap: 6px;
+  }
+
+  .topbar.compact .controls {
+    gap: 5px;
+  }
+
+  .topbar.compact .controls > label select {
+    padding: 0 18px 0 7px;
+    background-position: right 5px center;
+  }
+}
+
 select:hover,
 input:hover {
   border-color: var(--border-hover);
