@@ -1473,6 +1473,12 @@ input[type='checkbox'] {
   background-position: right 6px center;
 }
 
+.repeat-btn.on {
+  background: var(--accent-soft);
+  border-color: var(--accent-border);
+  color: var(--accent);
+}
+
 .scope-row {
   display: grid;
   grid-template-columns: 34px 1.4fr 0.9fr 0.9fr;

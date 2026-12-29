@@ -29,6 +29,8 @@ export interface Saved {
   voltageThreshold?: number
   /** Optional oscilloscope settings (omitted when default). */
   scope?: ScopeSettings
+  /** Optional repeated captures on oscilloscopes (omitted when off). */
+  repeat?: boolean
   channels: (SavedChannel | null)[]
   /** Optional display ordering of hardware channel indices (omitted when default 0..n-1). */
   channelOrder?: number[]
@@ -60,7 +62,7 @@ export function clampThreshold(v: number, min: number, max: number, step = 0.1):
 
 export function toSaved(
   s: Pick<State, 'deviceId' | 'samplerate' | 'duration' | 'pretrigger' | 'pretriggerTime' | 'channels' | 'decoders'> &
-    Partial<Pick<State, 'decoderPlacement' | 'reverseChannels' | 'trackOrder' | 'voltageThreshold' | 'scope'>>
+    Partial<Pick<State, 'decoderPlacement' | 'reverseChannels' | 'trackOrder' | 'voltageThreshold' | 'scope' | 'repeat'>>
 ): Saved {
   // Store channels indexed by hardware index for backward compatibility with v1 settings.
   const byIndex: (SavedChannel | null)[] = Array.from({ length: s.channels.length }, () => null)
@@ -96,6 +98,7 @@ export function toSaved(
       ? { voltageThreshold: roundTenth(s.voltageThreshold) }
       : {}),
     ...(s.scope && JSON.stringify(s.scope) !== JSON.stringify(DEFAULT_SCOPE) ? { scope: s.scope } : {}),
+    ...(s.repeat ? { repeat: true } : {}),
     channels: byIndex,
     ...(isDefaultOrder ? {} : { channelOrder: order }),
     ...(s.decoderPlacement === 'above' ? { decoderPlacement: 'above' as const } : {}),
@@ -197,6 +200,7 @@ export function parseSaved(text: string | null): Saved | null {
     pretriggerTime,
     voltageThreshold,
     scope,
+    repeat,
     channels,
     channelOrder,
     decoderPlacement,
@@ -231,6 +235,7 @@ export function parseSaved(text: string | null): Saved | null {
       ? { voltageThreshold: parsedThreshold }
       : {}),
     ...(parsedScope ? { scope: parsedScope } : {}),
+    ...(repeat === true ? { repeat: true } : {}),
     channels: Array.isArray(channels) ? channels.map(parseChannel) : [],
     ...(parsedOrder ? { channelOrder: parsedOrder } : {}),
     ...(parsedPlacement ? { decoderPlacement: parsedPlacement } : {}),

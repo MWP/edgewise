@@ -164,12 +164,13 @@ pub trait Driver: Send {
     fn block_analog_channels(&self, _samplerate: u64) -> Vec<String> {
         Vec::new()
     }
-    /// Record one block; `None` when stopped. Calls `armed` once recording has started.
+    /// Record one block; `None` when stopped. Calls `waiting` when
+    /// recording has started, and again when it begins or stops waiting for a trigger.
     fn capture_block(
         &mut self,
         _req: &BlockRequest,
         _stop: &AtomicBool,
-        _armed: &dyn Fn(),
+        _waiting: &dyn Fn(bool),
         _progress: &dyn Fn(&str),
     ) -> Result<Option<Block>, String> {
         Err("This device streams".into())

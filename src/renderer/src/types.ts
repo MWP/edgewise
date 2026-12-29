@@ -115,6 +115,8 @@ export interface Status {
   glitchFilter: number
   /** Synchronized analog channels attached to the active capture. */
   analogChannels?: AnalogChannelMeta[]
+  /** Captures finished by the current or last repeating run. */
+  frames?: number
 }
 
 export interface Annotation {

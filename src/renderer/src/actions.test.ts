@@ -376,6 +376,43 @@ describe('refreshDevices with rescan', () => {
   })
 })
 
+describe('pollStatus while repeating', () => {
+  const ch = (max: number) => [{ name: 'CH1', unit: 'V', samples: 100, min: 0, max }] as any
+  const poll = async (over: Parameters<typeof status>[0]) => {
+    vi.mocked(engine.status).mockResolvedValueOnce(status({ samples: 100, ...over }))
+    await pollStatus()
+  }
+
+  it('keeps analog channel settings from one capture to the next, and after stopping', async () => {
+    await poll({ state: 'running', captureId: 901, frames: 1, analogChannels: ch(1) })
+    useStore.setState({ analogChannels: useStore.getState().analogChannels.map((a) => ({ ...a, color: '#123456', visible: false })) })
+    await poll({ state: 'running', captureId: 902, frames: 2, analogChannels: ch(2) })
+    expect(useStore.getState().analogChannels[0]).toMatchObject({ color: '#123456', visible: false, max: 2 })
+    await poll({ state: 'done', captureId: 903, frames: 3, analogChannels: ch(3) })
+    expect(useStore.getState().analogChannels[0]).toMatchObject({ color: '#123456', visible: false, max: 3 })
+  })
+
+  it('does not start a decode while one is running, and decodes the last capture', async () => {
+    useStore.setState({ decoders: [{ id: 5, config: { kind: 'uart' }, rows: [], visible: true, error: null } as any] })
+    const now = vi.spyOn(performance, 'now')
+    vi.mocked(engine.decode).mockClear()
+    now.mockReturnValue(1e9)
+    await poll({ state: 'running', captureId: 911, frames: 1 })
+    expect(engine.decode).toHaveBeenCalledTimes(1)
+    now.mockReturnValue(1e9 + 100)
+    await poll({ state: 'running', captureId: 912, frames: 2 })
+    now.mockReturnValue(1e9 + 1000)
+    await poll({ state: 'running', captureId: 913, frames: 3, decoding: true })
+    expect(engine.decode).toHaveBeenCalledTimes(1)
+    await poll({ state: 'running', captureId: 913, frames: 3 })
+    expect(engine.decode).toHaveBeenCalledTimes(2)
+    await poll({ state: 'done', captureId: 913, frames: 3 })
+    expect(engine.decode).toHaveBeenCalledTimes(3)
+    now.mockRestore()
+    useStore.setState({ decoders: [] })
+  })
+})
+
 describe('pollStatus channel list', () => {
   beforeEach(() => {
     useStore.setState({ channels: makeChannels(8, ['TX', 'RX', 'SCL', 'SDA', 'CLK', 'MOSI', 'MISO', 'CS']) })

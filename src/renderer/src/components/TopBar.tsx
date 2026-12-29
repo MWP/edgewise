@@ -13,6 +13,7 @@ import {
   Moon,
   Play,
   RefreshCw,
+  Repeat,
   ShieldCheck,
   Sparkles,
   Square,
@@ -279,6 +280,7 @@ export function TopBar() {
       <button className="icon-btn ghost" title="Clear capture" onClick={clearCapture} disabled={busy || status.samples === 0}>
         <Trash2 size={16} />
       </button>
+      {dev?.scope && <RepeatButton busy={busy} />}
       <CaptureButton busy={busy} deviceConnected={deviceConnected} />
     </header>
   )
@@ -424,12 +426,28 @@ export function OverrunRetryBanner() {
   )
 }
 
+function RepeatButton({ busy }: { busy: boolean }) {
+  const repeat = useStore((s) => s.repeat)
+  return (
+    <button
+      className={`icon-btn ghost repeat-btn ${repeat ? 'on' : ''}`}
+      aria-label="Repeat captures"
+      aria-pressed={repeat}
+      title={repeat ? 'Repeat: captures again and again until you press Stop' : 'Single: takes one capture (click to repeat)'}
+      onClick={() => set({ repeat: !repeat })}
+      disabled={busy}
+    >
+      <Repeat size={16} />
+    </button>
+  )
+}
+
 function CaptureButton({ busy, deviceConnected }: { busy: boolean; deviceConnected: boolean }) {
   const status = useStore((s) => s.status)
   const duration = useStore((s) => s.duration)
   const rate = useStore((s) => s.samplerate)
   const limit = duration * rate
-  const pct = busy && limit > 0 ? Math.min(100, (status.samples / limit) * 100) : 0
+  const pct = busy && limit > 0 && !status.frames ? Math.min(100, (status.samples / limit) * 100) : 0
   const label =
     status.state === 'starting' ? status.message || 'Starting…' : status.state === 'waiting' ? 'Armed' : busy ? 'Stop' : 'Start'
   const disabled = !busy && !deviceConnected

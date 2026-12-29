@@ -731,7 +731,7 @@ impl Scope {
         trig: HwTrigger,
         threshold: f64,
         stop: &AtomicBool,
-        armed: &dyn Fn(),
+        waiting: &dyn Fn(bool),
     ) -> Result<Option<Vec<u8>>, String> {
         self.dac(DAC_THRESHOLD, (0xff - threshold_byte(threshold) as u16) << 8)?;
         self.depth_code = p.depth_code;
@@ -741,7 +741,8 @@ impl Scope {
         self.adc(ADC_GAIN_CH1, gain1)?;
         self.adc(ADC_GAIN_CH2, gain2)?;
         self.pairs(&arm_list(rate, p, trig))?;
-        armed();
+        let mut shown = trig != HwTrigger::Free;
+        waiting(shown);
         let mode = mode_reg(rate);
         // Time to record the whole memory, for noticing a scope that hangs.
         let fill = Duration::from_secs_f64(p.depth as f64 / rate.hz as f64);
@@ -751,7 +752,13 @@ impl Scope {
                 self.abort(mode)?;
                 return Ok(None);
             }
-            match self.status(mode)? {
+            let state = self.status(mode)?;
+            let now = trig != HwTrigger::Free && state == STATUS_WAITING;
+            if now != shown {
+                shown = now;
+                waiting(shown);
+            }
+            match state {
                 STATUS_DONE => break,
                 STATUS_WAITING if trig == HwTrigger::Free => {
                     let t = trig_reg(trig);
@@ -900,7 +907,7 @@ impl Driver for Mso9200 {
         &mut self,
         req: &BlockRequest,
         stop: &AtomicBool,
-        armed: &dyn Fn(),
+        waiting: &dyn Fn(bool),
         progress: &dyn Fn(&str),
     ) -> Result<Option<Block>, String> {
         let rate = RATES
@@ -952,7 +959,7 @@ impl Driver for Mso9200 {
         }
         progress("");
         // After an error the scope is closed, and opened afresh next time.
-        let raw = scope.capture(rate, &p, trig, self.threshold, stop, armed)?;
+        let raw = scope.capture(rate, &p, trig, self.threshold, stop, waiting)?;
         *OPEN.lock() = Some((self.id.clone(), scope));
         Ok(raw.map(|raw| {
             let (digital, analog) = unpack(&raw, rate, &p, channels.map(|c| volts_per_code(&c)));

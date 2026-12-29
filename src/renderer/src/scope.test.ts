@@ -67,8 +67,8 @@ describe('oscilloscope settings', () => {
       channels: [{ rangeMv: 100, coupling: 'ac' as const, probe: 10 }, DEFAULT_SCOPE.channels[1]],
       trigger: { channel: 1, rising: true, level: -0.2 }
     }
-    useStore.setState({ scope: mine })
-    expect(parseSaved(JSON.stringify(toSaved(useStore.getState())))!.scope).toEqual(mine)
+    useStore.setState({ scope: mine, repeat: true })
+    expect(parseSaved(JSON.stringify(toSaved(useStore.getState())))).toMatchObject({ scope: mine, repeat: true })
     expect(parseScope({ channels: [{ rangeMv: 'x', coupling: 'no', probe: 3 }], trigger: { channel: 7 } })).toEqual(DEFAULT_SCOPE)
     expect(parseScope('junk')).toBeUndefined()
   })

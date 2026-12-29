@@ -107,3 +107,22 @@ The system SHALL support synchronized chunked `f32` analog channels with per-chu
 #### Scenario: Sigrok session analog round trip
 - **WHEN** a mixed-signal capture with analog channels is saved as `.sr` and reopened
 - **THEN** all analog channel names, sample counts, and `f32` sample values are preserved identically
+
+### Requirement: Repeated captures
+For a device that records into its own memory, the UI SHALL offer a "Repeat" switch next to the Start button, off by default and kept across launches. With it on, the system SHALL capture again and again until stopped or until the device fails. Each finished capture SHALL replace the one before as a whole, so an incomplete capture is never shown. The view, markers, and channel colours and visibility SHALL stay as they are from one capture to the next. The status bar SHALL show the number of captures taken. When a trigger does not arrive for more than 0.5 s, the state SHALL be `waiting`, with the last capture still shown.
+
+#### Scenario: Stop a repeating run
+- **WHEN** the user presses Stop during a repeating run
+- **THEN** the state becomes `done` and the last complete capture stays on screen
+
+#### Scenario: Trigger stops arriving
+- **WHEN** captures repeat with a trigger and the signal stops for a second
+- **THEN** the state becomes `waiting` and the last capture stays on screen
+
+#### Scenario: Device unplugged while repeating
+- **WHEN** the device fails after some captures of a repeating run
+- **THEN** the state becomes `error` with the device's message and the last complete capture stays on screen
+
+#### Scenario: Decoders during a repeating run
+- **WHEN** a decoder is still working on one capture when the next arrives
+- **THEN** it finishes first, and the last capture is decoded when the run stops

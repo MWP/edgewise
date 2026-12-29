@@ -106,6 +106,7 @@ export function restoreSettings(saved: Saved | null) {
       pretriggerTime: saved.pretriggerTime,
       ...(saved.voltageThreshold !== undefined ? { voltageThreshold: saved.voltageThreshold } : {}),
       ...(saved.scope ? { scope: saved.scope } : {}),
+      repeat: saved.repeat ?? false,
       decoderPlacement: saved.decoderPlacement ?? 'below',
       reverseChannels: saved.reverseChannels ?? false
     })
@@ -220,7 +221,7 @@ export function resetSettings() {
     if (isSigrokConfig(d.config) && !d.config.decoderId.startsWith('custom:')) void bridge.sigrokRemoveDecoder?.(d.id)
     else engine.removeDecoder(d.id)
   }
-  const { duration, pretrigger, pretriggerTime, voltageThreshold, scope, samplerate, table, contracts, pipeline } =
+  const { duration, pretrigger, pretriggerTime, voltageThreshold, scope, repeat, samplerate, table, contracts, pipeline } =
     useStore.getInitialState()
   set({
     decoders: [],
@@ -236,6 +237,7 @@ export function resetSettings() {
     pretriggerTime,
     voltageThreshold,
     scope,
+    repeat,
     samplerate,
     pulseTrigger: null,
     overrunRetry: null
@@ -448,7 +450,7 @@ export async function startCapture() {
       pretrigger,
       pretriggerTime,
       ...(dev?.voltageThreshold ? { voltageThreshold: get().voltageThreshold } : {}),
-      ...(dev?.scope ? { scope: get().scope } : {})
+      ...(dev?.scope ? { scope: get().scope, repeat: get().repeat } : {})
     })
     await pollStatus()
   } catch (e) {
@@ -515,6 +517,7 @@ export async function setCaptureSamplerate(rate: number) {
 
 let lastDecodeAt = 0
 let lastCaptureId = -1
+let lastDecodedId = -1
 let lastState = ''
 let lastKeptCaptureId = -1
 let loadingFile = false
@@ -523,6 +526,9 @@ let loadingFile = false
 export async function pollStatus() {
   const s = await engine.status()
   const prev = get().status
+  // A repeating run brings a new capture on nearly every poll.
+  const repeating = (s.frames ?? 0) > 0 && isBusy(s)
+  const sameRun = (s.frames ?? 0) > 0 && isBusy(prev)
   const changed = (Object.keys(s) as (keyof Status)[]).some((k) => s[k] !== prev[k])
   if (changed) set({ status: s })
   // Follow the channel count of an actual capture, keeping the current channel settings
@@ -548,7 +554,7 @@ export async function pollStatus() {
   if (analogChanged) {
     const ANALOG_PALETTE = ['#38bdf8', '#c084fc', '#4ade80', '#fb923c', '#f472b6', '#facc15']
     const merged: AnalogChannel[] = nextAnalog.map((a, i) => {
-      const prevA = s.captureId === lastCaptureId ? curAnalog[i] : undefined
+      const prevA = sameRun || s.captureId === lastCaptureId ? curAnalog[i] : undefined
       return {
         ...a,
         color: prevA?.color ?? ANALOG_PALETTE[i % ANALOG_PALETTE.length],
@@ -561,8 +567,12 @@ export async function pollStatus() {
   const newCapture = s.captureId !== lastCaptureId
   const finished = lastState !== s.state && (s.state === 'done' || s.state === 'error')
   const live = s.state === 'running' && performance.now() - lastDecodeAt > 1000
-  if (newCapture || finished || live) {
-    lastCaptureId = s.captureId
+  const decode = repeating
+    ? s.captureId !== lastDecodedId && !s.decoding && performance.now() - lastDecodeAt > 250
+    : newCapture || finished || live
+  lastCaptureId = s.captureId
+  if (decode) {
+    lastDecodedId = s.captureId
     lastDecodeAt = performance.now()
     void runDecoderCascade(get().decoders.map((d) => d.id))
   }

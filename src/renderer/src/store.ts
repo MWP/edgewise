@@ -199,6 +199,8 @@ export interface State {
   voltageThreshold: number
   /** Front end and analog trigger, used on oscilloscopes. */
   scope: ScopeSettings
+  /** Capture again and again until stopped, on oscilloscopes. */
+  repeat: boolean
   /** Optional pulse-width / glitch trigger condition. */
   pulseTrigger: PulseTrigger | null
   status: Status
@@ -258,6 +260,7 @@ export const useStore = create<State>(() => ({
   pretriggerTime: 0.1,
   voltageThreshold: 1.5,
   scope: DEFAULT_SCOPE,
+  repeat: false,
   pulseTrigger: null,
   status: {
     state: 'idle',

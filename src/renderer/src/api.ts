@@ -127,6 +127,7 @@ export const engine = {
     pretriggerTime: number
     voltageThreshold?: number
     scope?: ScopeSettings
+    repeat?: boolean
   }): Promise<void> => call('start', opts),
   stop: (): Promise<void> => call('stop'),
   /** Discards the capture and goes back to idle; ignored while capturing. */

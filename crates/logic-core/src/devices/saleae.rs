@@ -1918,6 +1918,7 @@ printf 'noop' > squashfs-root/usr/bin/other
             pretrigger_time: 0.1,
             voltage_threshold: None,
             scope: Default::default(),
+            repeat: false,
         };
         e.start(opts).expect("engine.start failed");
         let deadline = Instant::now() + Duration::from_secs(10);
