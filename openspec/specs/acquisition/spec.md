@@ -107,3 +107,10 @@ The system SHALL support synchronized chunked `f32` analog channels with per-chu
 #### Scenario: Sigrok session analog round trip
 - **WHEN** a mixed-signal capture with analog channels is saved as `.sr` and reopened
 - **THEN** all analog channel names, sample counts, and `f32` sample values are preserved identically
+
+### Requirement: Captures end before memory runs out
+A streaming capture SHALL be limited by the computer's memory, not by a smaller fixed amount. When less than a reserve is left available (a sixteenth of the memory, between 1 and 4 GiB, or `EDGEWISE_MEMORY_RESERVE_MB`), the system SHALL stop the capture, keep everything recorded and tell the user why it stopped.
+
+#### Scenario: Until stopped, for too long
+- **WHEN** an "Until stopped" capture leaves less available memory than the reserve
+- **THEN** the capture ends in state `done` with all its samples, and a notice says that memory was running out

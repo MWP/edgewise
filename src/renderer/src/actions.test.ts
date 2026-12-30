@@ -549,6 +549,17 @@ describe('pre-trigger settings', () => {
     expect(vi.mocked(engine.start).mock.calls[1][0]).toMatchObject({ sampleLimit: 20_000_000, pretrigger: 0.3, pretriggerTime: 0.5 })
   })
 
+  it('shows a notice about the capture once', async () => {
+    vi.mocked(engine.status).mockResolvedValueOnce(status({ state: 'done', notice: 'Out of memory' }))
+    await pollStatus()
+    expect(useStore.getState().toast).toBe('Out of memory')
+
+    useStore.setState({ toast: null })
+    vi.mocked(engine.status).mockResolvedValueOnce(status({ state: 'done', notice: 'Out of memory' }))
+    await pollStatus()
+    expect(useStore.getState().toast).toBeNull()
+  })
+
   it('says how much was kept once per capture when the memory cap cut the pre-trigger time', async () => {
     vi.mocked(engine.status).mockResolvedValueOnce(status({ state: 'running', captureId: 41, pretriggerKept: 0.042 }))
     await pollStatus()

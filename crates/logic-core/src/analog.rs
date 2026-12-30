@@ -3,6 +3,7 @@
 //! Mirrors the design of `capture.rs`: fixed 65,536-sample copy-on-write chunks so acquisition
 //! threads append without blocking renderers, and readers query millions of samples in O(pixels).
 
+use crate::capture::clone_with_room;
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
@@ -63,19 +64,28 @@ fn raw_minmax(data: &[f32], a: usize, b: usize) -> Option<MinMax> {
     any.then_some(MinMax { min, max })
 }
 
-#[derive(Clone)]
 struct AnalogChunk {
     data: Vec<f32>,
     levels: [Vec<MinMax>; LEVELS],
     valid: [Vec<bool>; LEVELS],
 }
 
+impl Clone for AnalogChunk {
+    fn clone(&self) -> Self {
+        Self {
+            data: clone_with_room(&self.data),
+            levels: std::array::from_fn(|l| clone_with_room(&self.levels[l])),
+            valid: std::array::from_fn(|l| clone_with_room(&self.valid[l])),
+        }
+    }
+}
+
 impl AnalogChunk {
     fn new() -> Self {
         Self {
             data: Vec::with_capacity(ANALOG_CHUNK),
-            levels: std::array::from_fn(|_| Vec::new()),
-            valid: std::array::from_fn(|_| Vec::new()),
+            levels: std::array::from_fn(|l| Vec::with_capacity(ANALOG_CHUNK >> (FAN_BITS as usize * (l + 1)))),
+            valid: std::array::from_fn(|l| Vec::with_capacity(ANALOG_CHUNK >> (FAN_BITS as usize * (l + 1)))),
         }
     }
 
@@ -204,7 +214,7 @@ pub struct AnalogChannelMeta {
 struct AnalogChannelState {
     name: String,
     unit: String,
-    chunks: Vec<Arc<AnalogChunk>>,
+    chunks: Arc<Vec<Arc<AnalogChunk>>>,
     len: u64,
     global_min: f32,
     global_max: f32,
@@ -216,7 +226,7 @@ impl AnalogChannelState {
         Self {
             name,
             unit,
-            chunks: Vec::new(),
+            chunks: Arc::default(),
             len: 0,
             global_min: f32::INFINITY,
             global_max: f32::NEG_INFINITY,
@@ -236,11 +246,12 @@ impl AnalogChannelState {
                 self.has_finite = true;
             }
         }
+        let chunks = Arc::make_mut(&mut self.chunks);
         while !samples.is_empty() {
-            if self.chunks.last().map_or(true, |c| c.data.len() == ANALOG_CHUNK) {
-                self.chunks.push(Arc::new(AnalogChunk::new()));
+            if chunks.last().map_or(true, |c| c.data.len() == ANALOG_CHUNK) {
+                chunks.push(Arc::new(AnalogChunk::new()));
             }
-            let n = Arc::make_mut(self.chunks.last_mut().unwrap()).append(samples);
+            let n = Arc::make_mut(chunks.last_mut().unwrap()).append(samples);
             self.len += n as u64;
             samples = &samples[n..];
         }
@@ -321,7 +332,7 @@ impl AnalogStore {
 struct AnalogChannelSnap {
     name: String,
     unit: String,
-    chunks: Vec<Arc<AnalogChunk>>,
+    chunks: Arc<Vec<Arc<AnalogChunk>>>,
     len: u64,
     global_min: f32,
     global_max: f32,
@@ -467,6 +478,17 @@ impl AnalogSnapshot {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_snapshot_shares_blocks_and_never_changes() {
+        let mut ch = AnalogChannelState::new("A0".into(), "V".into());
+        ch.append(&vec![1.0; ANALOG_CHUNK + 10]);
+        let held = ch.chunks.clone();
+        ch.append(&[2.0; 5]);
+        assert_eq!((held[1].data.len(), ch.chunks[1].data.len()), (10, 15));
+        assert!(Arc::ptr_eq(&held[0], &ch.chunks[0]), "full blocks are never copied");
+        assert_eq!(ch.chunks[1].data.capacity(), held[1].data.capacity(), "the copy keeps its room to grow");
+    }
 
     #[test]
     fn mipmap_summary_matches_brute_force_across_chunks() {

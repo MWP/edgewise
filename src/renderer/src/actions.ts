@@ -823,6 +823,7 @@ export async function pollStatus() {
     lastKeptCaptureId = s.captureId
     toast(`Kept ${fmtTime(s.pretriggerKept)} before the trigger (memory limit)`)
   }
+  if (s.notice && s.notice !== prev.notice) toast(s.notice)
   lastState = s.state
   if (get().follow && s.samples > 0) fit()
 }

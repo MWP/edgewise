@@ -15,6 +15,11 @@ use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+/// Electron replaces the process's `malloc` with an allocator that aborts the app once
+/// about 8 GB are in use, which a long capture can need.
+#[global_allocator]
+static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 fn err(e: impl std::fmt::Display) -> Error {
     Error::from_reason(e.to_string())
 }
