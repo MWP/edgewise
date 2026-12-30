@@ -10,6 +10,13 @@ The waveform SHALL draw each visible channel as a digital trace. When several sa
 - **WHEN** a one-sample pulse occurs inside a range of thousands of samples that map to one pixel
 - **THEN** that pixel shows a toggle bar on the channel
 
+### Requirement: Sample dots
+When zoomed in far enough that neighbouring samples of a digital or analog trace are clearly apart, each recorded sample SHALL be marked with a dot at its time and value. Zoomed out further, no dots SHALL be drawn.
+
+#### Scenario: See where samples were taken
+- **WHEN** the user zooms in to the maximum
+- **THEN** every sample of the visible digital and analog traces has a dot, and the dots disappear again when zooming out
+
 ### Requirement: Rendering scales to large captures
 Drawing a view and searching for edges SHALL take time proportional to the number of screen pixels or level changes, not the number of samples in the capture.
 

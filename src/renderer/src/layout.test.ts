@@ -6,7 +6,7 @@ import { DECODER_DEFAULTS } from './actions'
 import { drawFrame } from './draw'
 import { CH_H, channelTrackKey, DEC_H, decoderTrackKey, layoutRows, rowTrackKey } from './layout'
 import { makeChannels } from './store'
-import type { CausalTrace, DecoderInst } from './types'
+import type { AnalogChannel, CausalTrace, DecoderInst } from './types'
 
 const uartDec = (id = 1): DecoderInst => ({
   id,
@@ -225,6 +225,44 @@ describe('layoutRows', () => {
     const bezierCalls = vi.mocked(ctx.bezierCurveTo).mock.calls
     expect(bezierCalls.length).toBeGreaterThan(0)
     expect(bezierCalls[0][5]).toBeCloseTo(i2cRow.y + i2cRow.h / 2, 2)
+  })
+
+  it('marks samples with dots once zoomed in far enough', () => {
+    const analog = { index: 0, name: 'A0', unit: 'V', color: '#fff', visible: true, samples: 3, min: 0, max: 1 } as AnalogChannel
+    const rows = layoutRows(makeChannels(1), [], { analogChannels: [analog] })
+    const dots = (spp: number) => {
+      const arcs: [number, number][] = []
+      const ctx = new Proxy({} as Record<string, unknown>, {
+        get: (t, k: string) =>
+          k === 'arc' ? (x: number, y: number) => arcs.push([x, y]) : k === 'measureText' ? () => ({ width: 40 }) : (t[k] ?? (() => {}))
+      }) as unknown as CanvasRenderingContext2D
+      drawFrame(ctx, 800, 400, 1, {
+        view: { start: 10, spp },
+        samplerate: 1_000_000,
+        samples: 1000,
+        trigger: null,
+        rows,
+        scrollY: 0,
+        wave: { kind: 'raw', data: new Uint16Array([0, 1, 0]), first: 10 },
+        analogWaves: new Map([[0, { kind: 'raw', data: new Float32Array([0, NaN, 1]), first: 10 }]]),
+        annotations: new Map(),
+        markers: [],
+        hover: null,
+        measurement: null,
+        hoverChannel: null,
+        highlight: null,
+        burst: null
+      })
+      return arcs
+    }
+    // 16 px per sample.
+    const near = dots(1 / 16)
+    expect(near.map(([x]) => x)).toEqual([0, 16, 32, 0, 32])
+    expect(near[0][1]).toBeGreaterThan(near[1][1])
+    expect(near[2][1]).toBe(near[0][1])
+    expect(near[3][1]).toBeGreaterThan(near[4][1])
+    // 4 px per sample: no room.
+    expect(dots(1 / 4)).toEqual([])
   })
 
   it('groups stacked child decoder rows directly beneath (or above) their parent recursively', () => {
