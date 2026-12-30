@@ -26,7 +26,7 @@ import { annKey, drawFrame, type Burst, type Frame, type Highlight, type Marquee
 import { fmtFreq, fmtTime } from '../format'
 import { ANALOG_H, BUS_H, CH_H, layoutRows, rowTrackKey, RULER_H, type Row } from '../layout'
 import { getPrimaryMarkerSample } from '../markers'
-import { get, PALETTE, set, useStore } from '../store'
+import { get, PALETTE, set, useStore, type Hover } from '../store'
 import type { AnalogChannel, Annotation, BusFormat, BusSpan, BusTrack, Channel, ScalarStateSpan, TriggerCondition } from '../types'
 import { annotationAt } from '../view'
 
@@ -530,6 +530,60 @@ export function Waveform() {
     return rowsRef.current.find((r) => yy >= r.y && yy < r.y + r.h)
   }
 
+  /** Asks for the value at the hovered position and drops those of other kinds of rows. */
+  const readHover = ({ channel, busId, analogChannel, sample }: Hover) => {
+    const st = get()
+    const bus = st.buses.find((b) => b.id === busId)
+    const analog = st.analogChannels.find((a) => a.index === analogChannel)
+    if (channel === null && st.measurement) set({ measurement: null })
+    if (!bus && st.busHover) set({ busHover: null })
+    if (!analog && st.analogHover) set({ analogHover: null })
+    if (channel !== null) measure(channel, Math.floor(sample))
+    else if (bus) measureBus(bus, Math.floor(sample))
+    else if (analog) measureAnalog(analog, Math.floor(sample))
+  }
+
+  const hoverAt = (x: number, y: number) => {
+    const { view } = get()
+    const row = y >= RULER_H ? rowAt(y) : undefined
+    const hover: Hover = {
+      sample: view.start + x * view.spp,
+      channel: row?.kind === 'channel' ? row.ch.index : null,
+      busId: row?.kind === 'bus' ? row.bus.id : null,
+      analogChannel: row?.kind === 'analog' ? row.analog.index : null,
+      x,
+      y
+    }
+    set({ hover })
+    readHover(hover)
+  }
+
+  // The view, the rows or the data can change under a pointer that stays where it is.
+  const hoverPending = useRef(false)
+  const refreshHover = useRef(() => {})
+  refreshHover.current = () => {
+    const p = pointer.current
+    if (!p || drag.current?.kind === 'marquee') return
+    const { hover, view } = get()
+    // Stepping to an edge puts the cursor there instead of at the pointer, until the view moves on.
+    const onEdge = hover && hover.x !== p.x && Math.abs((hover.sample - view.start) / view.spp - hover.x) < 0.01
+    if (onEdge) readHover(hover)
+    else hoverAt(p.x, p.y)
+  }
+  const requestHover = useCallback(() => {
+    if (hoverPending.current) return
+    hoverPending.current = true
+    requestAnimationFrame(() => {
+      hoverPending.current = false
+      refreshHover.current()
+    })
+  }, [])
+  useEffect(
+    () => useStore.subscribe((s, prev) => (s.view !== prev.view || s.status !== prev.status) && requestHover()),
+    [requestHover]
+  )
+  useEffect(requestHover, [rows, requestHover])
+
   /** Annotation under the pointer while the modifier is held, from the last drawn annotations. */
   const hitTest = (): Highlight | null => {
     const p = pointer.current
@@ -746,28 +800,7 @@ export function Waveform() {
       dr.last = x
       return
     }
-    const row = y >= RULER_H ? rowAt(y) : undefined
-    const channel = row?.kind === 'channel' ? row.ch.index : null
-    const busId = row?.kind === 'bus' ? row.bus.id : null
-    const analogChannel = row?.kind === 'analog' ? row.analog.index : null
-    set({ hover: { sample, channel, busId, analogChannel, x, y } })
-    if (channel !== null) {
-      if (get().busHover) set({ busHover: null })
-      if (get().analogHover) set({ analogHover: null })
-      measure(channel, Math.floor(sample))
-    } else if (row?.kind === 'bus') {
-      if (get().measurement) set({ measurement: null })
-      if (get().analogHover) set({ analogHover: null })
-      measureBus(row.bus, Math.floor(sample))
-    } else if (row?.kind === 'analog') {
-      if (get().measurement) set({ measurement: null })
-      if (get().busHover) set({ busHover: null })
-      measureAnalog(row.analog, Math.floor(sample))
-    } else {
-      if (get().measurement) set({ measurement: null })
-      if (get().busHover) set({ busHover: null })
-      if (get().analogHover) set({ analogHover: null })
-    }
+    hoverAt(x, y)
   }
 
   const onPointerUp = async (e: React.PointerEvent) => {
@@ -806,7 +839,6 @@ export function Waveform() {
 
   const onWheel = (e: React.WheelEvent) => {
     const { x } = local(e)
-    if (get().measurement) set({ measurement: null })
     if (e.altKey && gutterRef.current) {
       gutterRef.current.scrollTop += e.deltaY
       return
@@ -871,6 +903,7 @@ export function Waveform() {
         onScroll={(e) => {
           scrollRef.current = e.currentTarget.scrollTop
           requestDraw()
+          requestHover()
         }}
       >
         <div className="gutter-head" style={{ height: RULER_H }}>

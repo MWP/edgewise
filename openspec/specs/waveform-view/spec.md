@@ -103,6 +103,13 @@ Hovering over a channel SHALL highlight the pulse under the pointer and show a t
 - **WHEN** the user hovers a pulse on a 10 kHz PWM signal
 - **THEN** the tooltip shows a 100 µs period, 10 kHz frequency and the duty cycle
 
+### Requirement: Hover readouts follow the view
+The cursor line, its time and the hover tooltip SHALL describe what is under the pointer also when the waveform changes while the pointer stays still: when zooming, panning, scrolling the rows, resizing or reordering them, and when new samples arrive.
+
+#### Scenario: Zoom and pan with the pointer still
+- **WHEN** the pointer rests on an analog trace and the user zooms with the scroll wheel and then presses the right arrow key
+- **THEN** the tooltip shows the voltage now under the pointer without the mouse being moved
+
 ### Requirement: Channel labels
 Each channel SHALL show its colour, index (`D<n>`) and name. Double-clicking the name SHALL rename it (an empty name reverts to `D<n>`). Each label SHALL have a trigger button and a hide button, and the gutter SHALL offer "Show <n> hidden" when channels are hidden. Hidden channels SHALL be excluded from the waveform and the overview.
 
