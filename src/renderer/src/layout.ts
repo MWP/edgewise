@@ -7,6 +7,10 @@ export const CH_H = 44
 export const BUS_H = 38
 export const ANALOG_H = 72
 export const DEC_H = 30
+/** Limits for heights set by the user: the lower ones keep the label's buttons and the voltage scale readable. */
+const MIN_CH_H = 28
+const MIN_ANALOG_H = 44
+export const MAX_ROW_H = 600
 
 export type Row =
   | { kind: 'channel'; ch: Channel; y: number; h: number }
@@ -20,6 +24,26 @@ export interface LayoutOptions {
   trackOrder?: string[]
   buses?: BusTrack[]
   analogChannels?: AnalogChannel[]
+  /** Heights set by the user, by `heightKey`. */
+  rowHeights?: Record<string, number>
+}
+
+/**
+ * What a row's height is remembered under; `null` for rows that can't be resized.
+ * Analog tracks go by name, as their index depends on which inputs a capture has.
+ */
+export function heightKey(r: Row): string | null {
+  if (r.kind === 'channel') return channelTrackKey(r.ch.index)
+  if (r.kind === 'analog') return `an:${r.analog.name}`
+  return null
+}
+
+export function isHeightKey(key: string): boolean {
+  return /^(?:ch:\d+|an:.+)$/.test(key)
+}
+
+export function clampRowHeight(key: string, h: number): number {
+  return Math.round(Math.min(MAX_ROW_H, Math.max(key.startsWith('an:') ? MIN_ANALOG_H : MIN_CH_H, h)))
 }
 
 export function channelTrackKey(index: number): string {
@@ -246,14 +270,15 @@ export function layoutRows(channels: Channel[], decoders: DecoderInst[], opts: L
   }
 
   const rows: Row[] = []
+  const heights = opts.rowHeights ?? {}
   let y = 0
   for (const item of orderedItems) {
     if (item.kind === 'channel') {
-      rows.push({ kind: 'channel', ch: item.ch, y, h: CH_H })
+      rows.push({ kind: 'channel', ch: item.ch, y, h: item.h })
     } else if (item.kind === 'bus') {
-      rows.push({ kind: 'bus', bus: item.bus, y, h: BUS_H })
+      rows.push({ kind: 'bus', bus: item.bus, y, h: item.h })
     } else if (item.kind === 'analog') {
-      rows.push({ kind: 'analog', analog: item.analog, y, h: ANALOG_H })
+      rows.push({ kind: 'analog', analog: item.analog, y, h: item.h })
     } else {
       rows.push({
         kind: 'decoder',
@@ -261,11 +286,14 @@ export function layoutRows(channels: Channel[], decoders: DecoderInst[], opts: L
         row: item.row,
         label: item.label,
         y,
-        h: DEC_H,
+        h: item.h,
         stackDepth: item.stackDepth
       })
     }
-    y += item.h
+    const row = rows[rows.length - 1]
+    const key = heightKey(row)
+    if (key !== null && Object.hasOwn(heights, key)) row.h = heights[key]
+    y += row.h
   }
   return rows
 }

@@ -6,7 +6,7 @@ import { DECODER_DEFAULTS } from './actions'
 import { drawFrame } from './draw'
 import { CH_H, channelTrackKey, DEC_H, decoderTrackKey, layoutRows, rowTrackKey } from './layout'
 import { makeChannels } from './store'
-import type { CausalTrace, DecoderInst } from './types'
+import type { AnalogChannel, CausalTrace, DecoderInst } from './types'
 
 const uartDec = (id = 1): DecoderInst => ({
   id,
@@ -27,6 +27,18 @@ const i2cDec = (id = 2): DecoderInst => ({
 })
 
 describe('layoutRows', () => {
+  it('gives channels and analog tracks the heights set by the user', () => {
+    const analog = { index: 0, name: 'A4', unit: 'V', color: '#fff', visible: true, samples: 1, min: 0, max: 1 } as AnalogChannel
+    const rows = layoutRows(makeChannels(2), [uartDec(1)], { analogChannels: [analog], rowHeights: { 'ch:0': 100, 'an:A4': 200, 'an:A0': 300 } })
+    expect(rows.map((r) => [rowTrackKey(r), r.y, r.h])).toEqual([
+      ['ch:0', 0, 100],
+      ['dec:1:0', 100, DEC_H],
+      ['dec:1:1', 100 + DEC_H, DEC_H],
+      ['ch:1', 100 + 2 * DEC_H, CH_H],
+      ['an:0', 100 + 2 * DEC_H + CH_H, 200]
+    ])
+  })
+
   it('places decoders directly below the last visible channel they read by default', () => {
     const rows = layoutRows(makeChannels(4), [uartDec(1), i2cDec(2)])
     expect(rows.map(rowTrackKey)).toEqual([

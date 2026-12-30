@@ -219,6 +219,8 @@ export interface State {
   reverseChannels: boolean
   /** Custom interleaved gutter row order (`ch:<index>` and `dec:<id>:<row>`); empty = automatic. */
   trackOrder: string[]
+  /** Row heights set by the user, by `heightKey`; rows not listed have the default one. */
+  rowHeights: Record<string, number>
   view: View
   plotWidth: number
   follow: boolean
@@ -300,6 +302,7 @@ export const useStore = create<State>(() => ({
   decoderPlacement: 'below',
   reverseChannels: false,
   trackOrder: [],
+  rowHeights: {},
   view: { start: 0, spp: 1000 },
   plotWidth: 1000,
   follow: true,

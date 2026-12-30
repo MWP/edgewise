@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **Channel heights**: Drag the bottom edge of a digital or analog channel's label to make it taller or shorter; double-click the edge to reset it. Heights are remembered between launches, and the track layout menu can reset them all.
+
 ## v1.0.0-beta.11 — Native OLS/SUMP Serial Driver & Smooth Serial Device Discovery
 
 Adds first-class, zero-dependency, clean-room MIT native support for **OpenBench Logic Sniffer (OLS) / SUMP-compatible serial logic analyzers** (including **JTAGulator** in Logic Analyzer / `PropSUMP` mode, OpenBench Logic Sniffer, Bus Pirate SUMP mode, and generic SUMP clones), zero-click OLS auto-detection, pair-once USB serial auto-reconnect, and Device menu serial discovery across Desktop and CLI (refs `#245`).

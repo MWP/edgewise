@@ -148,6 +148,16 @@ describe('parseSaved', () => {
   })
 })
 
+describe('row heights', () => {
+  it('keeps valid heights, limits extreme ones and drops the rest', () => {
+    const parse = (rowHeights: unknown) => parseSaved(JSON.stringify({ ...customised(), rowHeights }))!.rowHeights
+    expect(parse({ 'ch:0': 120, 'an:A0': 200 })).toEqual({ 'ch:0': 120, 'an:A0': 200 })
+    expect(parse({ 'ch:0': 1, 'an:A0': 1, 'ch:1': 1e9 })).toEqual({ 'ch:0': 28, 'an:A0': 44, 'ch:1': 600 })
+    expect(parse({ 'ch:0': 'tall', 'dec:1:0': 90, 'ch:x': 90 })).toBeUndefined()
+    expect(parse([1, 2])).toBeUndefined()
+  })
+})
+
 describe('fitToDevice', () => {
   it('selects the remembered device with its settings', () => {
     const fitted = fitToDevice(customised(), [demo, board])!

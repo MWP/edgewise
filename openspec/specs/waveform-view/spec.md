@@ -268,6 +268,17 @@ The user SHALL be able to drag channel labels in the gutter to reorder channels 
 - **WHEN** the user drags D3 onto D0 in the channel gutter
 - **THEN** D3 moves above D0 in the gutter and waveform and keeps its position after restart
 
+### Requirement: Channel heights
+The user SHALL be able to drag the bottom edge of a digital or analog channel's label up or down to change the height of its row, with the waveform redrawn to fill it as the pointer moves. Heights SHALL stay within limits that keep the label and trace readable. Resizing SHALL NOT reorder rows. Double-clicking the edge SHALL restore that channel's default height, and the track layout menu SHALL offer to restore all of them. Heights SHALL be remembered per channel across launches.
+
+#### Scenario: Make an analog channel taller
+- **WHEN** the user drags the bottom edge of A0's label down by 100 pixels
+- **THEN** A0's row and waveform become 100 pixels taller, the rows below move down, and A0 has the same height after a restart
+
+#### Scenario: Restore the default height
+- **WHEN** the user double-clicks the bottom edge of a resized channel's label
+- **THEN** that channel returns to its default height and other channels keep theirs
+
 ### Requirement: Multi-bit bus tracks and 4-state X/Z rendering
 Simulation multi-bit vectors SHALL render as dedicated bus tracks with beveled diamond/trapezoid value spans, an inline per-bus radix selector (`Hex`, `Dec`, `Signed`, `Bin`, `ASCII`), `$scope` hover readouts, and dense transition coalescing when zoomed out. Scalar digital channels and multi-bit bus spans containing 4-state logic SHALL visibly distinguish `X` (unknown, red hatched band) and `Z` (high-impedance, amber floating midline) from standard `0` and `1` logic levels in both Dark and Light themes.
 
