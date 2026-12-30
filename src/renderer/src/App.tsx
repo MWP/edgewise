@@ -7,6 +7,7 @@ import {
   copyDiagnosticReport,
   exportDecoded,
   fit,
+  initPairedSerialDevices,
   initSigrokHost,
   isBusy,
   jumpToTrigger,
@@ -32,7 +33,7 @@ import { Overview } from './components/Overview'
 import { RightPanel } from './components/RightPanel'
 import { SignalPickerModal } from './components/SignalPickerModal'
 import { StatusBar } from './components/StatusBar'
-import { LinuxUdevBanner, OverrunRetryBanner, TopBar, WinUsbDriverBanner } from './components/TopBar'
+import { LinuxUdevBanner, OverrunRetryBanner, PairedSerialIssueBanner, TopBar, WinUsbDriverBanner } from './components/TopBar'
 import { Waveform } from './components/Waveform'
 import { load, save, toSaved } from './settings'
 import { get, set, syncSystemTheme, useStore } from './store'
@@ -73,7 +74,7 @@ function onKey(e: KeyboardEvent) {
   }
   const t = e.target as HTMLElement | null
   if (t?.closest('input, select, textarea') || t?.isContentEditable || e.metaKey || e.ctrlKey || e.altKey) return
-  if (get().paletteOpen || get().simPicker || get().scriptsOpen) return
+  if (get().paletteOpen || get().serialConnectOpen || get().simPicker || get().scriptsOpen) return
   const { plotWidth, hover, view, status } = get()
   const mid = hover?.x ?? plotWidth / 2
   switch (e.key) {
@@ -179,7 +180,10 @@ export function App() {
       void refreshDevices().then(() => loadWebDemo()).then(startSaving, startSaving)
     } else {
       void initSigrokHost()
-      refreshDevices({ rescan: true }).then(startSaving, startSaving)
+      initPairedSerialDevices()
+        .catch(() => {})
+        .then(() => refreshDevices({ rescan: true }))
+        .then(startSaving, startSaving)
       let lastScan = performance.now()
       const tick = async () => {
         try {
@@ -261,7 +265,9 @@ export function App() {
       else if (cmd === 'copyReport') copyDiagnosticReport()
       else if (cmd === 'autoDetect') runAutoDetect()
       else if (cmd === 'palette') set({ paletteOpen: !get().paletteOpen })
-      else if (cmd === 'toggle') {
+      else if (cmd === 'connectSerial') {
+        if (!bridge.readOnly) set({ serialConnectOpen: true })
+      } else if (cmd === 'toggle') {
         if (!bridge.readOnly) toggleCapture()
       } else if (cmd === 'fit') fit()
       else if (cmd === 'reset') resetSettings()
@@ -291,6 +297,7 @@ export function App() {
         <WinUsbDriverBanner />
         <LinuxUdevBanner />
         <OverrunRetryBanner />
+        <PairedSerialIssueBanner />
       </div>
       <Overview />
       <main className="main">

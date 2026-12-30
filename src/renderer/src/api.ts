@@ -15,6 +15,8 @@ import type {
   LinuxUdevInstallResult,
   LoadedCapture,
   Measurement,
+  PairedSerialDevice,
+  PairedSerialIssue,
   PipelineSpec,
   PipelineTraceReport,
   ProtocolFrame,
@@ -24,6 +26,7 @@ import type {
   SegmentDetail,
   SegmentPage,
   SegmentRuleMode,
+  SerialPortEntry,
   SigrokDecoderConfig,
   SigrokDecoderInfo,
   SigrokHostStatus,
@@ -129,6 +132,17 @@ export const engine = {
   listDevices: (): Promise<DeviceInfo[]> => call('listDevices'),
   /** Full scan including sigrok-cli; can take seconds. */
   rescanDevices: (): Promise<DeviceInfo[]> => call('rescanDevices'),
+  /** Lists available OS serial ports without probing them. */
+  listSerialPorts: (): Promise<SerialPortEntry[]> => call('listSerialPorts'),
+  /** Explicitly probes a serial port for an OLS/SUMP logic analyzer and registers it (baudRate 0 = Auto). */
+  connectSerialDevice: (portName: string, baudRate: number): Promise<DeviceInfo> =>
+    call('connectSerialDevice', portName, baudRate),
+  /** Unregisters a previously connected OLS/SUMP serial device. */
+  disconnectSerialDevice: (deviceId: string): Promise<boolean> => call('disconnectSerialDevice', deviceId),
+  /** Syncs the list of remembered paired USB serial devices to the native SUMP scanner. */
+  setPairedSerialDevices: (entries: PairedSerialDevice[]): Promise<void> => call('setPairedSerialDevices', entries),
+  /** Lists actionable issues for plugged-in paired serial devices that failed auto-reconnect. */
+  listPairedSerialIssues: (): Promise<PairedSerialIssue[]> => call('listPairedSerialIssues'),
   sigrokStatus: (): Promise<SigrokStatus> => call('sigrokStatus'),
   start: (opts: StartOptions): Promise<void> => call('start', opts),
   /** New settings for a repeating run; ignored otherwise. */

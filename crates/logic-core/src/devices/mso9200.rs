@@ -894,6 +894,13 @@ pub fn scan(fw_dirs: &[PathBuf]) -> Vec<DeviceInfo> {
                 missing_firmware: missing.then(|| FIRMWARE[0].to_string()),
                 needs_winusb_driver: needs_winusb,
                 voltage_threshold: Some(VoltageThresholdSpec { min: 0.0, max: 6.0, step: 0.1, default: 1.5 }),
+                max_samples: None,
+                port_name: None,
+                baud_rate: None,
+                vid: None,
+                pid: None,
+                serial_number: None,
+                paired: None,
                 scope: Some(ScopeSpec {
                     channels: vec!["CH1".into(), "CH2".into()],
                     ranges_mv: RANGES.iter().map(|r| r.0).collect(),

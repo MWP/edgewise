@@ -24,10 +24,14 @@ import {
 } from 'lucide-react'
 import { bridge } from '../api'
 import {
+  bufferedDurationOptions,
   clearCapture,
   copyDiagnosticReport,
   dismissLinuxUdevPrompt,
   dismissOverrunRetry,
+  dismissPairedSerialIssue,
+  effectiveDurationValue,
+  effectiveSampleLimit,
   installLinuxUsbAccess,
   installUsbDriver,
   isBusy,
@@ -48,9 +52,13 @@ import {
 } from '../actions'
 import { fmtCount, fmtFreq, fmtRate, fmtTime } from '../format'
 import { COUPLINGS, DEFAULT_SCOPE_CHANNEL, DEFAULT_TRIGGER_LEVEL, PROBES, durationsFor, fmtRange } from '../scope'
+import { pairedSerialKey } from '../settings'
 import { set, setTheme, useStore } from '../store'
 import type { ThemeMode } from '../theme'
 import type { AnalogTrigger, Coupling, PulseTrigger, ScopeSpec } from '../types'
+import { SerialConnectPopover } from './SerialConnectPopover'
+
+export const CONNECT_SERIAL_OPTION_VALUE = '__edgewise_connect_serial__'
 
 const COND_LABEL = { rising: '↑ Rising', falling: '↓ Falling', edge: '↕ Any edge', high: '▔ High', low: '▁ Low' }
 const MOD = bridge.platform === 'darwin' ? '⌘' : 'Ctrl+'
@@ -77,6 +85,7 @@ export function TopBar() {
   const devices = useStore((s) => s.devices)
   const deviceId = useStore((s) => s.deviceId)
   const deviceConnected = useStore((s) => s.deviceConnected)
+  const pairedSerialDevices = useStore((s) => s.pairedSerialDevices)
   const scanning = useStore((s) => s.scanning)
   const samplerate = useStore((s) => s.samplerate)
   const duration = useStore((s) => s.duration)
@@ -84,10 +93,18 @@ export function TopBar() {
   const missingSamplerate = useStore((s) => s.missingSamplerate)
   const status = useStore((s) => s.status)
   const dev = devices.find((d) => d.id === deviceId)
+  const hasSerialOrPaired = pairedSerialDevices.length > 0 || devices.some((d) => d.driver === 'sump')
   const busy = isBusy(status)
   const repeat = useStore((s) => s.repeat)
   // A repeating run takes new settings as it goes; Repeat itself can't change meanwhile.
   const locked = busy && !(repeat && dev?.scope)
+  const scopeSpec = dev?.scope
+  const durationOptions = scopeSpec
+    ? durationsFor(dev, samplerate).map((d) => ({
+        value: d,
+        label: d > 0 ? `${fmtTime(d)} · ${fmtCount(Math.round(d * samplerate))}` : `Full · ${fmtCount(scopeSpec.maxSamples)}`
+      }))
+    : bufferedDurationOptions(samplerate, dev?.maxSamples)
   const readOnly = Boolean(bridge.readOnly)
 
   if (readOnly) {
@@ -175,28 +192,46 @@ export function TopBar() {
       </div>
 
       <div className="controls">
-        <label className="field">
-          <span className="field-label">Device</span>
-          <div className="field-row">
-            <select value={deviceId ?? ''} onChange={(e) => selectDevice(e.target.value)} disabled={busy}>
-              {devices.map((d) => (
-                <option key={d.id} value={d.id}>
-                  {d.name}
-                  {d.driver === 'sigrok' ? ' via sigrok-cli' : ''}
-                  {d.id === deviceId && !deviceConnected ? ' (disconnected)' : ''}
-                </option>
-              ))}
-            </select>
-            <button
-              className="icon-btn"
-              title={scanning ? 'Scanning for devices…' : 'Rescan devices'}
-              onClick={() => refreshDevices({ rescan: true })}
-              disabled={busy || scanning}
-            >
-              <RefreshCw size={14} />
-            </button>
-          </div>
-        </label>
+        <div className="field-group">
+          <label className="field">
+            <span className="field-label">Device</span>
+            <div className="field-row">
+              <select
+                value={deviceId ?? ''}
+                onChange={(e) => {
+                  if (e.target.value === CONNECT_SERIAL_OPTION_VALUE) {
+                    set({ serialConnectOpen: true })
+                    return
+                  }
+                  selectDevice(e.target.value)
+                }}
+                disabled={busy}
+              >
+                {devices.map((d) => (
+                  <option key={d.id} value={d.id}>
+                    {d.name}
+                    {d.driver === 'sigrok' ? ' via sigrok-cli' : ''}
+                    {d.id === deviceId && !deviceConnected ? ' (disconnected)' : ''}
+                  </option>
+                ))}
+                <optgroup label="Serial / SUMP">
+                  <option value={CONNECT_SERIAL_OPTION_VALUE}>
+                    {hasSerialOrPaired ? 'Manage / connect serial devices…' : 'Connect serial / SUMP device…'}
+                  </option>
+                </optgroup>
+              </select>
+              <button
+                className="icon-btn"
+                title={scanning ? 'Scanning for devices…' : 'Rescan devices'}
+                onClick={() => refreshDevices({ rescan: true })}
+                disabled={busy || scanning}
+              >
+                <RefreshCw size={14} />
+              </button>
+            </div>
+          </label>
+          <SerialConnectPopover busy={busy} />
+        </div>
 
         <label className="field">
           <span className="field-label">Sample rate</span>
@@ -211,14 +246,19 @@ export function TopBar() {
 
         <label className="field">
           <span className="field-label">Duration</span>
-          <select value={duration} onChange={(e) => set({ duration: Number(e.target.value) })} disabled={locked}>
-            {durationsFor(dev, samplerate).map((d) => (
-              <option key={d} value={d}>
-                {d > 0
-                  ? `${fmtTime(d)} · ${fmtCount(Math.round(d * samplerate))}`
-                  : dev?.scope
-                    ? `Full · ${fmtCount(dev.scope.maxSamples)}`
-                    : 'Until stopped'}
+          <select
+            value={effectiveDurationValue(duration, samplerate, dev?.maxSamples)}
+            onChange={(e) => set({ duration: Number(e.target.value) })}
+            disabled={locked}
+            title={
+              dev?.maxSamples
+                ? `Hardware buffer limit: ${dev.maxSamples.toLocaleString('en-US')} samples max (${fmtTime(dev.maxSamples / Math.max(samplerate, 1))} at ${fmtRate(samplerate)}). Lower the sample rate for a longer capture window.`
+                : undefined
+            }
+          >
+            {durationOptions.map((opt) => (
+              <option key={opt.value} value={opt.value}>
+                {opt.label}
               </option>
             ))}
           </select>
@@ -445,11 +485,100 @@ function RepeatButton({ busy }: { busy: boolean }) {
   )
 }
 
+export interface PairedSerialIssueBannerViewProps {
+  issue: {
+    vid: number
+    pid: number
+    serialNumber: string
+    message: string
+  }
+  extraCount: number
+  scanning: boolean
+  busy: boolean
+  onRescan: () => void
+  onManage: () => void
+  onDismiss: () => void
+}
+
+export function PairedSerialIssueBannerView({
+  issue,
+  extraCount,
+  scanning,
+  busy,
+  onRescan,
+  onManage,
+  onDismiss
+}: PairedSerialIssueBannerViewProps) {
+  return (
+    <div className="winusb-banner" role="alert" data-testid="paired-serial-issue-banner">
+      <AlertTriangle size={15} className="winusb-banner-icon" />
+      <div className="winusb-banner-text">
+        {issue.message}
+        {extraCount > 0 ? ` (+${extraCount} more)` : ''}
+      </div>
+      <button
+        type="button"
+        className="winusb-install-btn"
+        data-testid="serial-issue-rescan-btn"
+        onClick={onRescan}
+        disabled={scanning || busy}
+      >
+        <RefreshCw size={13} className={scanning ? 'spin' : undefined} />
+        {scanning ? 'Rescanning…' : 'Rescan'}
+      </button>
+      <button
+        type="button"
+        className="winusb-install-btn"
+        data-testid="serial-issue-manage-btn"
+        onClick={onManage}
+        disabled={busy}
+      >
+        Manage
+      </button>
+      <button
+        type="button"
+        className="icon-btn ghost overrun-banner-dismiss"
+        data-testid="serial-issue-dismiss-btn"
+        title="Dismiss"
+        aria-label="Dismiss notification"
+        onClick={onDismiss}
+      >
+        <X size={14} />
+      </button>
+    </div>
+  )
+}
+
+export function PairedSerialIssueBanner() {
+  const issues = useStore((s) => s.pairedSerialIssues)
+  const dismissed = useStore((s) => s.dismissedSerialIssueKeys)
+  const scanning = useStore((s) => s.scanning)
+  const busy = isBusy(useStore((s) => s.status))
+
+  if (bridge.readOnly) return null
+  const visible = issues.filter((issue) => !dismissed.includes(pairedSerialKey(issue)))
+  if (visible.length === 0) return null
+  const primary = visible[0]
+
+  return (
+    <PairedSerialIssueBannerView
+      issue={primary}
+      extraCount={visible.length - 1}
+      scanning={scanning}
+      busy={busy}
+      onRescan={() => void refreshDevices({ rescan: true })}
+      onManage={() => set({ serialConnectOpen: true })}
+      onDismiss={() => dismissPairedSerialIssue(primary)}
+    />
+  )
+}
+
 function CaptureButton({ busy, deviceConnected }: { busy: boolean; deviceConnected: boolean }) {
   const status = useStore((s) => s.status)
   const duration = useStore((s) => s.duration)
   const rate = useStore((s) => s.samplerate)
-  const limit = duration * rate
+  const maxSamples = useStore((s) => s.devices.find((d) => d.id === s.deviceId)?.maxSamples)
+  const limit = effectiveSampleLimit(duration, rate, maxSamples)
   const pct = busy && limit > 0 && !status.frames ? Math.min(100, (status.samples / limit) * 100) : 0
   const label =
     status.state === 'starting' ? status.message || 'Starting…' : status.state === 'waiting' ? 'Armed' : busy ? 'Stop' : 'Start'
@@ -741,7 +870,7 @@ function TriggerChip() {
   // "Until stopped" has no length to take a percentage of, so it keeps a time instead.
   const dev = useStore((s) => s.devices.find((d) => d.id === s.deviceId))
   const spec = dev?.scope
-  const untilStopped = useStore((s) => s.duration === 0) && !spec
+  const untilStopped = useStore((s) => s.duration === 0) && !spec && !dev?.maxSamples
   const analogTrigger = useStore((s) => s.scope.trigger)
   const [open, setOpen] = useState(false)
   const [filter, setFilter] = useState('')

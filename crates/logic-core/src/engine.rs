@@ -388,6 +388,7 @@ impl Engine {
     /// Slow (up to ~10 s): locates `sigrok-cli`, scans for its devices, then lists.
     #[cfg(feature = "hardware")]
     pub fn rescan_devices(&self) -> Vec<devices::DeviceInfo> {
+        devices::sump::clear_retry_cache();
         self.rescan_with(std::env::var("EDGEWISE_SIGROK_DRIVERS").ok().as_deref(), &sigrok::TIMEOUTS);
         self.list_devices()
     }
@@ -415,6 +416,37 @@ impl Engine {
     #[cfg(feature = "hardware")]
     pub fn sigrok_status(&self) -> sigrok::Status {
         sigrok::Status::of(self.sigrok_cli.lock().as_ref())
+    }
+
+    /// Enumerate host serial ports for manual OLS/SUMP connection (never opens or probes ports).
+    #[cfg(feature = "hardware")]
+    pub fn list_serial_ports(&self) -> Vec<devices::sump::SerialPortEntry> {
+        devices::sump::list_serial_ports()
+    }
+
+    /// Explicitly probe a serial port for an OLS/SUMP analyzer and register it on success.
+    #[cfg(feature = "hardware")]
+    pub fn connect_serial_device(&self, port_name: &str, baud_rate: u32) -> Result<devices::DeviceInfo, String> {
+        devices::sump::connect_serial_device(port_name, baud_rate)
+    }
+
+    /// Disconnect and unregister a previously connected OLS/SUMP serial device.
+    #[cfg(feature = "hardware")]
+    pub fn disconnect_serial_device(&self, device_id: &str) -> bool {
+        devices::sump::disconnect_serial_device(device_id)
+    }
+
+    /// Update the remembered paired USB serial devices used for automatic reconnect.
+    #[cfg(feature = "hardware")]
+    pub fn set_paired_serial_devices(&self, entries: Vec<devices::sump::PairedSerialDevice>) {
+        devices::sump::set_paired_serial_devices(entries);
+    }
+
+    /// Return actionable diagnostics for plugged-in paired USB serial devices that
+    /// failed to open or did not respond to SUMP.
+    #[cfg(feature = "hardware")]
+    pub fn list_paired_serial_issues(&self) -> Vec<devices::sump::PairedSerialIssue> {
+        devices::sump::list_paired_serial_issues()
     }
 
     pub fn snapshot(&self) -> Snapshot {
@@ -480,6 +512,7 @@ impl Engine {
         if let Some(v) = opts.voltage_threshold {
             driver.set_voltage_threshold(v);
         }
+        driver.set_sample_limit(opts.sample_limit);
         let channels = driver.channels();
         let block = driver.block_mode();
         let analog_names = if block { driver.block_analog_channels(opts.samplerate) } else { driver.analog_channels() };

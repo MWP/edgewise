@@ -5,6 +5,39 @@ export interface VoltageThresholdSpec {
   default: number
 }
 
+export interface SerialPortEntry {
+  portName: string
+  label: string
+  isUsb: boolean
+  vid?: number
+  pid?: number
+  manufacturer?: string
+  product?: string
+  serialNumber?: string
+}
+
+export interface PairedSerialDevice {
+  vid: number
+  pid: number
+  serialNumber: string
+  /** 0 = Auto (115200 -> 921600), or explicit baud rate (e.g. 115200). */
+  baudRate: number
+  name?: string
+}
+
+export type PairedSerialIssueReason = 'busy' | 'no_sump_response' | 'open_failed'
+
+export interface PairedSerialIssue {
+  vid: number
+  pid: number
+  serialNumber: string
+  portName: string
+  baudRate: number
+  name: string
+  reason: PairedSerialIssueReason
+  message: string
+}
+
 export interface DeviceInfo {
   id: string
   name: string
@@ -19,6 +52,20 @@ export interface DeviceInfo {
   needsWinusbDriver?: boolean
   /** Software-adjustable logic threshold range (e.g. Sipeed SLogic16U3 0.0–6.0 V). */
   voltageThreshold?: VoltageThresholdSpec | null
+  /** Hardware buffer sample limit for buffered single-shot devices (e.g. 1,024 on JTAGulator). */
+  maxSamples?: number
+  /** Serial port path for user-connected serial devices (e.g. `/dev/cu.usbserial-...` or `COM5`). */
+  portName?: string
+  /** Configured baud rate for user-connected serial devices (e.g. `115200`). */
+  baudRate?: number
+  /** USB Vendor ID when available (e.g. `0x0403` for FTDI or `0x04d8` for OLS). */
+  vid?: number
+  /** USB Product ID when available. */
+  pid?: number
+  /** USB serial number for paired auto-reconnect devices. */
+  serialNumber?: string
+  /** True when the connected SUMP device matches a remembered paired device. */
+  paired?: boolean
   /** Analog front end, when the device is an oscilloscope with its own memory and trigger. */
   scope?: ScopeSpec | null
 }

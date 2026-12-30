@@ -6,7 +6,7 @@ Discovers the capture sources available to Edgewise and describes each one's cha
 ## Requirements
 
 ### Requirement: Device listing
-The system SHALL list every connected supported native board (FX2, Saleae, Sipeed SLogic, and Raspberry Pi Pico serial boards), then every device found by the most recent sigrok scan, then a built-in demo device. Each entry SHALL report an id, display name, driver name, channel count, supported sample rates, default sample rate, and an optional human-readable note.
+The system SHALL list connected native boards (FX2, Saleae, Sipeed SLogic, Raspberry Pi Pico, dedicated OLS, and paired/connected SUMP serial analyzers), then sigrok devices, then the built-in demo device. Each entry SHALL report id, name, driver, channels, sample rates, default sample rate, and optional note; serial SUMP devices SHALL also report `maxSamples`, `portName`, `baudRate`, and optional USB identity (`vid`, `pid`, `serialNumber`, `paired`).
 
 #### Scenario: No hardware connected
 - **WHEN** devices are listed, no supported USB board is connected, and the sigrok scan found nothing or `sigrok-cli` is not installed
@@ -263,6 +263,61 @@ The system SHALL natively detect and capture from Raspberry Pi Pico and Pico 2 l
 #### Scenario: Non-analyzer serial port ignored
 - **WHEN** a non-Pico USB serial adapter (such as FTDI or CP210x) or a RP2040 board not running `sigrok-pico` or `gusmanb` firmware is connected
 - **THEN** it does not appear in the device list
+
+### Requirement: Native OLS / SUMP serial logic analyzers
+The system SHALL provide a native serial driver (`sump`) for OLS/SUMP logic analyzers without requiring `sigrok-cli`. Automatic scanning SHALL probe only dedicated OpenBench Logic Sniffer (`04d8:fc92`) ports and user-paired USB `(vid, pid, serialNumber)` ports (cached and guarding active captures), and SHALL NEVER blind-probe unpaired generic serial adapters or pulse DTR/RTS. Manual connect SHALL support auto baud (`0` → `115200`, then `921600`) and filtered USB-first serial port listing.
+
+#### Scenario: Arbitrary USB-UART adapters are never blind-probed
+- **WHEN** an unpaired FTDI (`0403:6001`), CP210x, or CH340 serial adapter is plugged in and devices are listed or refreshed automatically
+- **THEN** Edgewise does not open or send any probe bytes to that serial port, and it does not appear in the device list until the user explicitly connects or pairs it
+
+#### Scenario: Dedicated OpenBench Logic Sniffer auto-detected zero-click
+- **WHEN** a dedicated OpenBench Logic Sniffer (`04d8:fc92`) is connected over USB serial
+- **THEN** `devices::list` automatically probes it with auto baud (`115200` → `921600`), caches the result across periodic refreshes without re-probing idle or active ports, and lists it with `vid: 0x04d8` and `pid: 0xfc92`
+
+#### Scenario: Paired USB serial analyzer auto-reconnects across port renames
+- **WHEN** a user pairs a USB serial SUMP device by `(vid, pid, serialNumber)` via `setPairedSerialDevices` and later replugs it under a different OS port name (e.g. `COM5` → `COM7`)
+- **THEN** Edgewise matches the device by `(vid, pid, serialNumber)`, automatically probes only that matched port, and registers it with `paired: true`
+
+#### Scenario: Unresponsive or busy paired device reports actionable issue
+- **WHEN** a paired USB serial device is physically present but fails to open (`busy` or `open_failed`) or does not reply to SUMP (`no_sump_response`)
+- **THEN** `listPairedSerialIssues` reports an actionable issue naming the device and port, caches the failure across periodic refreshes, retries immediately on `rescanDevices`, and clears the issue once connected, unplugged, or forgotten
+
+#### Scenario: Auto baud falls back from 115200 to 921600
+- **WHEN** `connectSerialDevice(portName, 0)` is called on a SUMP device running at 921600 baud
+- **THEN** Edgewise probes `115200` first, falls back to `921600`, and returns the matched `baudRate: 921600` on `DeviceInfo`
+
+#### Scenario: Serial port listing filters system noise and marks USB ports
+- **WHEN** `listSerialPorts` enumerates host serial ports
+- **THEN** Bluetooth ports, macOS `/dev/tty.*`, `/dev/cu.Bluetooth-*`, `/dev/cu.debug-console`, `/dev/cu.wlan-debug`, and bare unknown Linux `/dev/ttyS*` ports are filtered out, and USB serial ports appear first with `isUsb: true`
+
+#### Scenario: JTAGulator PropSUMP handshake and metadata parsing
+- **WHEN** the user connects a serial port at 115200 baud that answers `0x02` with `"1ALS"` and `0x04` with JTAGulator metadata (`name="JTAGulator"`, `sample_memory=3072`, `max_samplerate=1_200_000`, `probes=24`, `protocol_version=2`)
+- **THEN** the device is registered with id `sump:<port>`, driver `sump`, 24 channels, `maxSamples` of 1024, sample rates up to and including 1.2 MHz, and a note naming the port, baud rate, and sample buffer depth
+
+#### Scenario: Legacy SUMP device without metadata falls back cleanly
+- **WHEN** a connected serial port answers `0x02` with `"1ALS"` or `"1SLO"` and sends no response to `0x04`
+- **THEN** the device registers as `"SUMP Logic Analyzer"` with 32 channels, rates up to 100 MHz, and `maxSamples` of 4096
+
+#### Scenario: Unresponsive or non-SUMP port fails with actionable error
+- **WHEN** the user connects a serial port that times out or returns bytes other than `"1ALS"` or `"1SLO"`
+- **THEN** connection fails with a clear error message advising the user to verify the device is in Logic Analyzer / SUMP mode and check the baud rate, and no device is registered
+
+#### Scenario: Single-shot 24-channel capture reverses samples and packs 3-to-4 bytes
+- **WHEN** a capture runs on a 24-channel SUMP device
+- **THEN** Edgewise configures `flags0 = 0x20` (disabling group 3), reverses the newest-first 3-byte chunks into oldest-first 4-byte little-endian samples with the upper byte zeroed, delivers the full buffered shot, and finishes in state `done`
+
+#### Scenario: Capture cancellation uses reset and never sends Ctrl-X
+- **WHEN** an in-progress SUMP capture is cancelled before all bytes arrive
+- **THEN** Edgewise sends 5× `0x00` reset bytes (never `0x18`), stops reading cleanly, and releases the active port guard
+
+#### Scenario: Disconnect suppresses auto-reconnect and Forget clears state
+- **WHEN** `disconnectSerialDevice` is called on a connected paired or OLS analyzer
+- **THEN** it returns `true` and stays disconnected across refreshes until replug, explicit connect, or rescan; removing the entry from `setPairedSerialDevices` (Forget) immediately clears it from paired devices, cache, connected list, and issues
+
+#### Scenario: CLI capture targets a SUMP serial port directly
+- **WHEN** `edgewise capture --device sump:<port>[@<baud>]` is invoked
+- **THEN** the CLI parses the port and optional baud rate (defaulting to 115200), probes and connects the SUMP device directly without scanning `sigrok-cli`, and caps the capture sample count to the device's hardware buffer depth
 
 ### Requirement: Linux USB device permissions
 On Linux, the `.deb` package SHALL install Edgewise's udev rule and reload/trigger udev rules in its post-install hook so connected analyzers work immediately. AppImage builds SHALL bundle the same rule; on a USB/serial permission error, Edgewise SHALL offer a **Grant USB access** action that pipes the bundled rule to `pkexec` over stdin and rescans, falling back to copying the manual command if `pkexec` is unavailable.

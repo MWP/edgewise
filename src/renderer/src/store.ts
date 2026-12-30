@@ -25,6 +25,8 @@ import type {
   DiffAnchor,
   Marker,
   Measurement,
+  PairedSerialDevice,
+  PairedSerialIssue,
   PipelineSpec,
   PipelineTraceReport,
   PulseTrigger,
@@ -175,6 +177,12 @@ export interface State {
   devices: DeviceInfo[]
   deviceId: string | null
   deviceConnected: boolean
+  /** Remembered USB serial SUMP devices (auto-reconnected by VID/PID/serialNumber). */
+  pairedSerialDevices: PairedSerialDevice[]
+  /** Actionable auto-reconnect issues for currently plugged-in paired serial devices. */
+  pairedSerialIssues: PairedSerialIssue[]
+  /** Dismissed paired-serial issue keys (cleared on explicit rescan). */
+  dismissedSerialIssueKeys: string[]
   /** A full device scan (including sigrok-cli) is running. */
   scanning: boolean
   /** True while the Windows WinUSB driver helper is running (elevated via UAC). */
@@ -231,6 +239,7 @@ export interface State {
   autoDetect: AutoDetectResult | null
   detecting: boolean
   paletteOpen: boolean
+  serialConnectOpen: boolean
   scriptsOpen: boolean
   customDecoderDraft: CustomDecoderDraft | null
   table: TableState
@@ -247,6 +256,9 @@ export const useStore = create<State>(() => ({
   devices: [],
   deviceId: null,
   deviceConnected: true,
+  pairedSerialDevices: [],
+  pairedSerialIssues: [],
+  dismissedSerialIssueKeys: [],
   scanning: false,
   installingDriver: false,
   driverPromptDeviceId: null,
@@ -308,6 +320,7 @@ export const useStore = create<State>(() => ({
   autoDetect: null,
   detecting: false,
   paletteOpen: false,
+  serialConnectOpen: false,
   scriptsOpen: false,
   customDecoderDraft: null,
   table: {

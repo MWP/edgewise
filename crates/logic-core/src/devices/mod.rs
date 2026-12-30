@@ -13,6 +13,8 @@ pub mod saleae;
 pub mod sigrok;
 #[cfg(feature = "hardware")]
 pub mod slogic;
+#[cfg(feature = "hardware")]
+pub mod sump;
 
 use crate::trigger::{PulseTrigger, TriggerTerm};
 use serde::{Deserialize, Serialize};
@@ -48,6 +50,27 @@ pub struct DeviceInfo {
     pub needs_winusb_driver: bool,
     /// Software-adjustable input voltage threshold range, when supported by hardware.
     pub voltage_threshold: Option<VoltageThresholdSpec>,
+    /// Fixed hardware sample buffer depth for buffered single-shot analyzers (e.g. OLS/SUMP).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_samples: Option<u64>,
+    /// Serial port path for user-connected serial analyzers (e.g. `/dev/cu.usbserial-...`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub port_name: Option<String>,
+    /// Configured serial baud rate for user-connected serial analyzers (e.g. 115200).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub baud_rate: Option<u32>,
+    /// USB Vendor ID for USB-backed serial analyzers (e.g. `0x0403` FTDI, `0x04d8` OLS).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub vid: Option<u16>,
+    /// USB Product ID for USB-backed serial analyzers (e.g. `0x6001` FT232R, `0xfc92` OLS).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pid: Option<u16>,
+    /// USB serial number for USB-backed serial analyzers (used for pair-once auto-reconnect).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub serial_number: Option<String>,
+    /// True when this serial analyzer matches a user-paired USB serial entry.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub paired: Option<bool>,
     /// Analog front end, when the device is an oscilloscope.
     pub scope: Option<ScopeSpec>,
 }
@@ -136,6 +159,8 @@ pub trait Driver: Send {
     }
     /// Optional input voltage threshold in volts (no-op for fixed-threshold hardware).
     fn set_voltage_threshold(&mut self, _volts: f64) {}
+    /// Optional sample count limit hint for single-shot buffered analyzers (0 = device max / until stopped).
+    fn set_sample_limit(&mut self, _limit: u64) {}
     /// Stream samples into `sink` until it returns false or `stop` is set.
     fn acquire(
         &mut self,
@@ -275,7 +300,7 @@ pub(crate) fn missing_winusb_message(name: &str) -> String {
     )
 }
 
-/// Native USB/serial boards (FX2, Saleae, Sipeed SLogic, Pico), then devices from the last sigrok scan, then Demo.
+/// Native USB/serial boards (FX2, Saleae, Sipeed SLogic, Pico, dedicated OLS & paired/connected SUMP), then devices from the last sigrok scan, then Demo.
 #[cfg(feature = "hardware")]
 pub fn list(fw_dirs: &[PathBuf], sigrok: &[sigrok::SigrokDevice]) -> Vec<DeviceInfo> {
     let mut v = fx2lafw::scan(fw_dirs);
@@ -283,6 +308,7 @@ pub fn list(fw_dirs: &[PathBuf], sigrok: &[sigrok::SigrokDevice]) -> Vec<DeviceI
     v.extend(slogic::scan());
     v.extend(mso9200::scan(fw_dirs));
     v.extend(pico::scan());
+    v.extend(sump::scan());
     v.extend(sigrok.iter().map(|d| d.info.clone()));
     v.push(demo::info());
     v
@@ -312,6 +338,9 @@ pub fn open(id: &str, fw_dirs: &[PathBuf], sigrok: &[sigrok::SigrokDevice]) -> R
     }
     if id.starts_with("pico:") {
         return pico::open(id);
+    }
+    if id.starts_with(sump::ID_PREFIX) {
+        return sump::open(id);
     }
     if id.starts_with("sigrok:") {
         let dev = sigrok.iter().find(|d| d.info.id == id).ok_or_else(|| format!("Device {id} not found; rescan devices"))?;
