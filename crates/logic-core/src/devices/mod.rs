@@ -10,6 +10,8 @@ pub mod pico;
 #[cfg(feature = "hardware")]
 pub mod saleae;
 #[cfg(feature = "hardware")]
+mod saleae_cal;
+#[cfg(feature = "hardware")]
 pub mod saleae_pro;
 #[cfg(feature = "hardware")]
 pub mod sigrok;
@@ -18,6 +20,7 @@ pub mod slogic;
 #[cfg(feature = "hardware")]
 pub mod sump;
 
+use crate::engine::StartOptions;
 use crate::trigger::{PulseTrigger, TriggerTerm};
 use serde::{Deserialize, Serialize};
 #[cfg(feature = "hardware")]
@@ -78,6 +81,29 @@ pub struct DeviceInfo {
     pub paired: Option<bool>,
     /// Analog front end, when the device is an oscilloscope.
     pub scope: Option<ScopeSpec>,
+    /// Inputs that can also be recorded as analog, on streaming devices.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub analog: Option<AnalogSpec>,
+}
+
+/// What a device that streams analog next to digital samples can record.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AnalogSpec {
+    pub channels: Vec<String>,
+    pub samplerates: Vec<u64>,
+    pub default_samplerate: u64,
+    /// Digital channels recorded, from channel 0 up, by analog rate, then number of
+    /// analog channels less one, then the device's sample rates; 0 = not possible.
+    pub digital: Vec<Vec<Vec<u8>>>,
+}
+
+/// Inputs to also record as analog.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AnalogSettings {
+    pub channels: Vec<u8>,
+    pub samplerate: u64,
 }
 
 /// What an oscilloscope's front end offers.
@@ -166,6 +192,18 @@ pub trait Driver: Send {
     fn set_voltage_threshold(&mut self, _volts: f64) {}
     /// Optional sample count limit hint for single-shot buffered analyzers (0 = device max / until stopped).
     fn set_sample_limit(&mut self, _limit: u64) {}
+    /// Take the settings of the coming capture, and refuse what the device can't do.
+    fn prepare(&mut self, _opts: &StartOptions) -> Result<(), String> {
+        Ok(())
+    }
+    /// Analog sample rate, when it isn't the digital one.
+    fn analog_samplerate(&self) -> Option<u64> {
+        None
+    }
+    /// Something the user should know about the capture just made.
+    fn notice(&self) -> Option<String> {
+        None
+    }
     /// Stream samples into `sink` until it returns false or `stop` is set.
     fn acquire(
         &mut self,

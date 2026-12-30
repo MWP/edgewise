@@ -12,6 +12,7 @@ import {
   restoreSessionChannels,
   restoreSessionUnifiedMarkers
 } from './session'
+import { fitAnalog } from './analog'
 import { fitDuration } from './scope'
 import {
   fitThreshold,
@@ -121,6 +122,7 @@ export function restoreSettings(saved: Saved | null) {
       pretriggerTime: saved.pretriggerTime,
       ...(saved.voltageThreshold !== undefined ? { voltageThreshold: saved.voltageThreshold } : {}),
       ...(saved.scope ? { scope: saved.scope } : {}),
+      ...(saved.analog ? { analog: saved.analog } : {}),
       repeat: saved.repeat ?? false,
       decoderPlacement: saved.decoderPlacement ?? 'below',
       reverseChannels: saved.reverseChannels ?? false
@@ -158,6 +160,7 @@ export async function refreshDevices({ rescan = false } = {}) {
       samplerate,
       duration,
       voltageThreshold,
+      ...(fitted.analog ? { analog: fitted.analog } : {}),
       channels,
       decoderPlacement,
       reverseChannels
@@ -210,6 +213,7 @@ export function selectDevice(id: string) {
   const thresholdPatch = dev.voltageThreshold
     ? { voltageThreshold: fitThreshold(get().voltageThreshold, dev.voltageThreshold) }
     : {}
+  const analogPatch = dev.analog ? { analog: fitAnalog(get().analog, dev.analog) } : {}
   set({
     deviceId: id,
     samplerate: rate,
@@ -217,6 +221,7 @@ export function selectDevice(id: string) {
     deviceConnected: true,
     devices: nextDevices,
     ...thresholdPatch,
+    ...analogPatch,
     ...clearPrompt
   })
   if (get().channels.length !== dev.channels) set({ channels: makeChannels(dev.channels) })
@@ -240,7 +245,7 @@ export function resetSettings() {
     if (isSigrokConfig(d.config) && !d.config.decoderId.startsWith('custom:')) void bridge.sigrokRemoveDecoder?.(d.id)
     else engine.removeDecoder(d.id)
   }
-  const { duration, pretrigger, pretriggerTime, voltageThreshold, scope, repeat, samplerate, table, contracts, pipeline } =
+  const { duration, pretrigger, pretriggerTime, voltageThreshold, scope, analog, repeat, samplerate, table, contracts, pipeline } =
     useStore.getInitialState()
   set({
     decoders: [],
@@ -256,6 +261,7 @@ export function resetSettings() {
     pretriggerTime,
     voltageThreshold,
     scope,
+    analog,
     repeat,
     samplerate,
     pulseTrigger: null,
@@ -624,7 +630,7 @@ export async function forgetPairedSerialDevice(target: {
 
 /** The capture settings as the engine takes them. */
 function startOptions(deviceId: string): StartOptions {
-  const { devices, samplerate, duration, channels, pulseTrigger, pretrigger, pretriggerTime, voltageThreshold, scope, repeat } = get()
+  const { devices, samplerate, duration, channels, pulseTrigger, pretrigger, pretriggerTime, voltageThreshold, scope, analog, repeat } = get()
   const dev = devices.find((d) => d.id === deviceId)
   return {
     deviceId,
@@ -635,7 +641,8 @@ function startOptions(deviceId: string): StartOptions {
     pretrigger,
     pretriggerTime,
     ...(dev?.voltageThreshold ? { voltageThreshold } : {}),
-    ...(dev?.scope ? { scope, repeat } : {})
+    ...(dev?.scope ? { scope, repeat } : {}),
+    ...(dev?.analog && analog.channels.length > 0 ? { analog: fitAnalog(analog, dev.analog) } : {})
   }
 }
 
@@ -813,6 +820,8 @@ export async function pollStatus() {
         !curAnalog[i] ||
         curAnalog[i].name !== a.name ||
         curAnalog[i].samples !== a.samples ||
+        curAnalog[i].step !== a.step ||
+        curAnalog[i].offset !== a.offset ||
         curAnalog[i].min !== a.min ||
         curAnalog[i].max !== a.max
     )
@@ -867,6 +876,7 @@ export async function pollStatus() {
     lastKeptCaptureId = s.captureId
     toast(`Kept ${fmtTime(s.pretriggerKept)} before the trigger (memory limit)`)
   }
+  if (s.notice && s.notice !== prev.notice) toast(s.notice)
   lastState = s.state
   if (get().follow && s.samples > 0) fit()
 }
@@ -1012,6 +1022,15 @@ export function setScopeChannel(index: number, patch: Partial<ScopeChannel>) {
 export function setSamplerate(samplerate: number) {
   const { devices, deviceId, duration } = get()
   set({ samplerate, duration: fitDuration(duration, devices.find((d) => d.id === deviceId), samplerate) })
+}
+
+/** Adds or removes an input to also record as analog. */
+export function toggleAnalogChannel(channel: number) {
+  const { analog, devices, deviceId } = get()
+  const spec = devices.find((d) => d.id === deviceId)?.analog
+  if (!spec) return
+  const channels = analog.channels.includes(channel) ? analog.channels.filter((c) => c !== channel) : [...analog.channels, channel]
+  set({ analog: fitAnalog({ ...analog, channels }, spec) })
 }
 
 export function setPulseTrigger(pulseTrigger: PulseTrigger | null) {

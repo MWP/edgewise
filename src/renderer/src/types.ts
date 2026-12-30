@@ -70,6 +70,25 @@ export interface DeviceInfo {
   paired?: boolean
   /** Analog front end, when the device is an oscilloscope with its own memory and trigger. */
   scope?: ScopeSpec | null
+  /** Inputs that can also be recorded as analog, on streaming devices. */
+  analog?: AnalogSpec | null
+}
+
+export interface AnalogSpec {
+  channels: string[]
+  samplerates: number[]
+  defaultSamplerate: number
+  /**
+   * Digital channels recorded, from D0 up, by analog rate, then number of analog channels
+   * less one, then the device's sample rates; 0 = not possible.
+   */
+  digital: number[][][]
+}
+
+/** Inputs to also record as analog. */
+export interface AnalogSettings {
+  channels: number[]
+  samplerate: number
 }
 
 export interface ScopeSpec {
@@ -139,6 +158,10 @@ export interface AnalogChannelMeta {
   name: string
   unit: string
   samples: number
+  /** Digital samples per analog sample (default 1). */
+  step?: number
+  /** Position of analog sample 0, in digital samples (default 0). */
+  offset?: number
   min: number | null
   max: number | null
 }
@@ -160,6 +183,8 @@ export interface Status {
   decodeGen: number
   /** Seconds kept before the trigger when the memory cap cut the pre-trigger time short. */
   pretriggerKept: number | null
+  /** Something the user should know about the last capture. */
+  notice?: string | null
   /** Active non-destructive glitch filter min pulse width in samples (0 = off). */
   glitchFilter: number
   /** Synchronized analog channels attached to the active capture. */

@@ -114,6 +114,13 @@ When the trigger fires, moving the pre-trigger samples into the capture SHALL NO
 - **WHEN** a capture that kept pre-trigger samples is saved and reopened
 - **THEN** the reopened capture starts at the first kept pre-trigger sample and has the same samples
 
+### Requirement: Trigger on a channel that is not recorded
+When a device can't record every channel with the chosen settings, starting a capture whose trigger uses a channel left out SHALL fail with an error that names the channel and those recorded.
+
+#### Scenario: Trigger channel left out
+- **WHEN** a Logic Pro 16 capture at 250 MS/s is started with a trigger on D12
+- **THEN** it does not start, and the error says that only D0 to D7 are recorded
+
 ### Requirement: Analog edge trigger
 On a device with an analog front end, the trigger popover SHALL offer a rising or falling edge on each analog channel with a level in volts at the probe tip (default 1.5 V). The device SHALL use either an analog trigger or logic conditions: choosing one SHALL clear the other. "Any edge" and the pulse-width trigger SHALL NOT be offered on such a device. A level outside the channel's range SHALL end the capture with an error that names the usable range.
 

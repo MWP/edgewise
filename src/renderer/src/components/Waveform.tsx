@@ -278,15 +278,16 @@ export function Waveform() {
             ? null
             : Promise.all(
                 analogRows.map((r) =>
-                  view.spp >= 1
+                  view.spp >= (r.analog.step ?? 1)
                     ? engine
                         .analogRender(r.analog.index, view.start, view.spp / dpr, cols)
                         .then((data) => ({ kind: 'lod' as const, data, start: view.start, spp: view.spp }))
                     : (() => {
-                        const first = Math.max(0, Math.floor(view.start))
+                        const { step = 1, offset = 0 } = r.analog
+                        const first = Math.max(0, Math.floor((view.start - offset) / step))
                         return engine
-                          .analogSamples(r.analog.index, first, Math.ceil(w * view.spp) + 2)
-                          .then((data) => ({ kind: 'raw' as const, data, first }))
+                          .analogSamples(r.analog.index, first, Math.ceil((w * view.spp) / step) + 2)
+                          .then((data) => ({ kind: 'raw' as const, data, start: offset + first * step, step }))
                       })()
                 )
               )
@@ -1177,7 +1178,7 @@ const AnalogLabel = memo(function AnalogLabel({
       onDragEnd={onDragEnd}
     >
       <span className="ch-bar clickable" style={{ background: analog.color }} onClick={cycleColor} title="Click to change color" />
-      <span className="analog-tag mono">A{analog.index}</span>
+      <span className="analog-tag mono">{/^A\d+$/.test(analog.name) ? analog.name : `A${analog.index}`}</span>
       <span className="analog-meta">
         <span className="analog-name" title={`${analog.name} (analog)`}>
           {analog.name}

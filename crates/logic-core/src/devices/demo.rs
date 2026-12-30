@@ -28,6 +28,7 @@ pub fn info() -> DeviceInfo {
         serial_number: None,
         paired: None,
         scope: None,
+        analog: None,
     }
 }
 

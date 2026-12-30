@@ -108,6 +108,17 @@ The system SHALL support synchronized chunked `f32` analog channels with per-chu
 - **WHEN** a mixed-signal capture with analog channels is saved as `.sr` and reopened
 - **THEN** all analog channel names, sample counts, and `f32` sample values are preserved identically
 
+### Requirement: Separate analog sample rate
+Analog channels SHALL be able to have a lower sample rate than the digital ones. Their samples SHALL be placed by time in the waveform view, in cursor readouts, and when a trigger, the pre-trigger share or the sample limit cuts the capture. A `.sr` file SHALL keep the analog samples at their own rate, with their timing in an `edgewise-analog.json` entry that is left out when both rates are the same. The glitch filter SHALL leave analog channels in place.
+
+#### Scenario: Triggered capture with two rates
+- **WHEN** a capture with digital at 20 MS/s and analog at 12.5 MS/s stops after a trigger with half its samples before it
+- **THEN** analog and digital edges of the same signal line up over the whole capture
+
+#### Scenario: Saved and reopened
+- **WHEN** such a capture is saved as `.sr` and reopened
+- **THEN** the analog samples have the same values and times
+
 ### Requirement: Repeated captures
 For a device that records into its own memory, the UI SHALL offer a "Repeat" switch next to the Start button, off by default and kept across launches. With it on, the system SHALL capture again and again until stopped or until the device fails. Each finished capture SHALL replace the one before as a whole, so an incomplete capture is never shown. The view, markers, and channel colours and visibility SHALL stay as they are from one capture to the next. The status bar SHALL show the number of captures taken. When a trigger does not arrive for more than 0.5 s, the state SHALL be `waiting`, with the last capture still shown.
 

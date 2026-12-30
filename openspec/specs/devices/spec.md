@@ -141,6 +141,17 @@ The system SHALL capture the 16 digital inputs of a Saleae Logic Pro 16 (21a9:10
 - **WHEN** the device's buffer overflows during a capture
 - **THEN** the capture ends with an error that says samples were lost, and the next capture works without replugging
 
+### Requirement: Saleae Logic Pro 16 analog capture
+The system SHALL let the user pick any inputs of a Logic Pro 16 to also record as analog, with an analog sample rate that is at most the digital one. It SHALL keep as many digital channels, from channel 0 up, as fit the USB link next to them, show that number before the capture starts, and refuse combinations that don't fit. Analog and digital edges of the same input SHALL line up to within one analog sample. Voltages SHALL be corrected with Saleae Logic 2's calibration for the connected device, matched by serial number and never copied. Without one the system SHALL use the nominal range and tell the user that voltages may be off.
+
+#### Scenario: Analog takes room from digital
+- **WHEN** one input is recorded as analog at 50 MS/s next to digital at 500 MS/s on USB 3
+- **THEN** digital channels 0 and 1 are recorded and the Analog popover says so beforehand
+
+#### Scenario: No calibration
+- **WHEN** Logic 2 has no calibration for the connected device
+- **THEN** the capture finishes with voltages on the nominal scale, and a notice says they may be off by about 0.25 V
+
 ### Requirement: Programmable logic voltage threshold
 When a connected device advertises a programmable input voltage threshold range (such as SLogic16U3's 0.0–6.0 V in 0.1 V steps), the TopBar SHALL display a Threshold selector, persist the selected voltage across launches, and pass it to the device driver when starting captures. For a device with only a few fixed thresholds, the selector SHALL offer just those and use the one closest to the remembered voltage.
 

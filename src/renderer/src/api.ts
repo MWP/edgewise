@@ -1,4 +1,5 @@
 import type {
+  AnalogSettings,
   ScopeSettings,
   Annotation,
   Anomaly,
@@ -115,6 +116,7 @@ export interface StartOptions {
   pretriggerTime: number
   voltageThreshold?: number
   scope?: ScopeSettings
+  analog?: AnalogSettings
   repeat?: boolean
 }
 

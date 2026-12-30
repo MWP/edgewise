@@ -1,4 +1,4 @@
-//! Native USB driver for the Saleae Logic Pro 16 (`21a9:1006`), digital inputs only.
+//! Native USB driver for the Saleae Logic Pro 16 (`21a9:1006`), digital and analog.
 //!
 //! The device has a Cypress FX3 USB controller, a Lattice ECP5 FPGA and no storage
 //! for either, so after each power-up the host loads the FX3 firmware (the device
@@ -16,8 +16,10 @@ use super::saleae::{
     find_cached_file, find_subslice, format_open_error, read_logic2_library, write_cache, LATTICE_MAGIC, LATTICE_TAIL,
     VID_SALEAE,
 };
+use super::saleae_cal::{corrections, Correction, Lane, LaneFilter, LANES};
 use super::slogic::{stream_bulk_in, Unpack};
-use super::{is_missing_winusb_error, missing_winusb_message, usb_needs_winusb_driver, DeviceInfo, Driver, VoltageThresholdSpec};
+use super::{is_missing_winusb_error, missing_winusb_message, usb_needs_winusb_driver, AnalogSettings, AnalogSpec, DeviceInfo, Driver, VoltageThresholdSpec};
+use crate::engine::StartOptions;
 use nusb::transfer::{Buffer, Bulk, ControlOut, ControlType, In, Out, Recipient, TransferError};
 use nusb::{Endpoint, MaybeFuture};
 use std::path::{Path, PathBuf};
@@ -65,6 +67,11 @@ const SAMPLERATES: &[u64] = &[
 /// The highest rate that records all 16 channels on USB 2 as well as USB 3.
 const DEFAULT_SAMPLERATE: u64 = 12_500_000;
 
+/// Rates that Logic 2 has calibrations for.
+const ANALOG_CLOCK_HZ: u64 = 50_000_000;
+const ANALOG_RATES: &[u64] = &[781_250, 1_562_500, 3_125_000, 6_250_000, 12_500_000, 50_000_000];
+const DEFAULT_ANALOG_RATE: u64 = 3_125_000;
+
 /// Highest data rates seen to run without losing samples, in bytes per second.
 const USB3_BYTES_PER_S: u64 = 275_000_000;
 const USB2_BYTES_PER_S: u64 = 37_500_000;
@@ -76,6 +83,7 @@ const DEFAULT_THRESHOLD: f64 = 1.5;
 
 const FX3_CACHE: &str = "saleae-logicpro16-fx3.img";
 const BITSTREAM_CACHE: &str = "saleae-logicpro16-rev10.bitstream";
+const NOT_CALIBRATED: &str = "Voltages may be off by about 0.25 V: Saleae Logic 2 has no calibration for this device on this computer. Connect it to Logic 2 once to get it.";
 const SUPPORTED_REV: u8 = 10;
 const NOT_IMPORTED: &str = "Saleae Logic Pro 16 firmware hasn't been imported. Start a capture from the app to import it from Saleae Logic 2.";
 
@@ -176,45 +184,133 @@ fn link_budget(usb3: bool) -> u64 {
     if usb3 { USB3_BYTES_PER_S } else { USB2_BYTES_PER_S }
 }
 
-/// How many channels, from channel 0 up, the link can carry at this rate.
-fn channels_at(samplerate: u64, usb3: bool) -> Option<usize> {
-    [16, 8, 4, 2, 1].into_iter().find(|&n| samplerate * n as u64 / 8 <= link_budget(usb3))
+/// What one capture records, and how the device lays it out in frames.
+#[derive(Clone, Debug, PartialEq)]
+struct Plan {
+    samplerate: u64,
+    /// Digital channels, from channel 0 up.
+    channels: usize,
+    /// Analog channels, ascending.
+    analog: Vec<u8>,
+    analog_rate: u64,
+    /// 32-bit words per digital channel in a frame.
+    digital_blocks: usize,
+    /// Blocks of 8 samples per analog channel in a frame.
+    analog_blocks: usize,
+}
+
+impl Plan {
+    /// Keeps as many digital channels as the link and the frame format can carry.
+    fn new(samplerate: u64, analog: &[u8], analog_rate: u64, usb3: bool) -> Option<Plan> {
+        let mut plan =
+            Plan { samplerate, channels: 0, analog: analog.to_vec(), analog_rate, digital_blocks: 1, analog_blocks: 1 };
+        if !analog.is_empty() {
+            if analog_rate == 0 || analog_rate > samplerate {
+                return None;
+            }
+            let g = gcd(samplerate, 4 * analog_rate);
+            plan.digital_blocks = (samplerate / g) as usize;
+            plan.analog_blocks = (4 * analog_rate / g) as usize;
+        }
+        [16, 8, 4, 2, 1].into_iter().find_map(|channels| {
+            let p = Plan { channels, ..plan.clone() };
+            let fits = p.bytes_per_s() <= link_budget(usb3) && p.digital_words() <= 255 && p.analog_words() <= 255;
+            fits.then_some(p)
+        })
+    }
+
+    fn bytes_per_s(&self) -> u64 {
+        self.samplerate * self.channels as u64 / 8 + self.analog_rate * self.analog.len() as u64 * 3 / 2
+    }
+
+    fn digital_words(&self) -> usize {
+        self.digital_blocks * self.channels
+    }
+
+    fn analog_words(&self) -> usize {
+        3 * self.analog_blocks * self.analog.len()
+    }
+
+    /// Digital samples per analog sample.
+    fn step(&self) -> f64 {
+        self.samplerate as f64 / self.analog_rate as f64
+    }
+
+    /// How much later than digital samples the analog ones of the same moment arrive, in
+    /// digital samples and without the correction filter. Negative when they are earlier.
+    ///
+    /// Measured on one device from edges of a signal seen both ways, at each analog rate
+    /// and digital rates from 12.5 to 500 MS/s; it was right to about one digital sample.
+    fn analog_delay(&self) -> f64 {
+        let decimated = if self.analog_rate < ANALOG_CLOCK_HZ { self.step() } else { 0.0 };
+        430e-9 * self.samplerate as f64 + 1.25 - decimated
+    }
+}
+
+fn gcd(a: u64, b: u64) -> u64 {
+    if b == 0 { a } else { gcd(b, a % b) }
 }
 
 fn supported_rates(usb3: bool) -> Vec<u64> {
-    SAMPLERATES.iter().copied().filter(|&r| channels_at(r, usb3).is_some()).collect()
+    SAMPLERATES.iter().copied().filter(|&r| Plan::new(r, &[], 0, usb3).is_some()).collect()
 }
 
-fn capture_registers(samplerate: u64, channels: usize, threshold: f64) -> Result<Vec<(u8, u8)>, String> {
-    if !SAMPLERATES.contains(&samplerate) {
-        return Err(format!("Unsupported {NAME} sample rate {samplerate}"));
+fn analog_spec(usb3: bool) -> AnalogSpec {
+    let rates = supported_rates(usb3);
+    let inputs: Vec<u8> = (0..CHANNELS as u8).collect();
+    let digital = |analog_rate, n| {
+        rates.iter().map(|&r| Plan::new(r, &inputs[..n], analog_rate, usb3).map_or(0, |p| p.channels as u8)).collect()
+    };
+    AnalogSpec {
+        channels: inputs.iter().map(|c| format!("A{c}")).collect(),
+        samplerates: ANALOG_RATES.to_vec(),
+        default_samplerate: DEFAULT_ANALOG_RATE,
+        digital: ANALOG_RATES.iter().map(|&a| (1..=CHANNELS).map(|n| digital(a, n)).collect()).collect(),
     }
-    let n = BASE_CLOCK_HZ / samplerate;
+}
+
+fn capture_registers(plan: &Plan, threshold: f64) -> Result<Vec<(u8, u8)>, String> {
+    if !SAMPLERATES.contains(&plan.samplerate) {
+        return Err(format!("Unsupported {NAME} sample rate {}", plan.samplerate));
+    }
+    let n = BASE_CLOCK_HZ / plan.samplerate;
     let (fast, divider) = match n {
         1 => (0, 0),
         2 => (1, 0),
         4 => (2, 0),
         _ => (0, (n / 5) as u16),
     };
-    let mask = ((1u32 << channels) - 1) as u16;
-    let words_per_s = (channels as u64 * samplerate / 32).max(1);
+    let analog_divider = if plan.analog.is_empty() {
+        0
+    } else {
+        if !ANALOG_RATES.contains(&plan.analog_rate) {
+            return Err(format!("Unsupported {NAME} analog sample rate {}", plan.analog_rate));
+        }
+        match ANALOG_CLOCK_HZ / plan.analog_rate {
+            n @ 1..=3 => n as u16 - 1,
+            n => n as u16,
+        }
+    };
+    let mask = ((1u32 << plan.channels) - 1) as u16;
+    let analog_mask = plan.analog.iter().fold(0u16, |m, &c| m | 1 << c);
+    let words_per_s = (plan.bytes_per_s() / 4).max(1);
     let pacing = 100_000_000u64.div_ceil(words_per_s).min(255) as u8;
     let nearest = (0..THRESHOLDS.len())
         .min_by(|&a, &b| (THRESHOLDS[a] - threshold).abs().total_cmp(&(THRESHOLDS[b] - threshold).abs()))
         .unwrap_or(0);
     Ok(vec![
         (REG_CONTROL, 0),
-        (0x08, 0), // analog channels
-        (0x09, 0),
+        (0x08, analog_mask as u8),
+        (0x09, (analog_mask >> 8) as u8),
         (0x06, mask as u8),
         (0x07, (mask >> 8) as u8),
-        (0x0a, 0), // analog divider
-        (0x1b, 0),
+        (0x0a, analog_divider as u8),
+        (0x1b, (analog_divider >> 8) as u8),
         (0x0b, divider as u8),
         (0x0c, (divider >> 8) as u8),
         (0x1a, fast),
-        (0x0d, 0),              // analog words per frame
-        (0x0e, channels as u8), // digital words per frame
+        (0x0d, plan.analog_words() as u8),
+        (0x0e, plan.digital_words() as u8),
         (0x12, 1 << nearest),
         (0x13, 0),
         (0x14, pacing),
@@ -247,17 +343,72 @@ static SPREAD: [[u64; 2]; 256] = {
     table
 };
 
-/// Turns frames of one 32-bit word per channel, each with 32 samples and the earliest
-/// in the top bit, into 2-byte samples. Frames may be split across transfers.
+/// Smaller pieces aren't worth a thread.
+const THREAD_MIN_BYTES: usize = 32 * 1024;
+
+/// Turns frames into 2-byte samples and volts. Frames may be split across transfers.
+///
+/// A frame has 32-bit words that each hold 32 samples of one digital channel, the earliest
+/// in the top bit, and then the analog blocks. Words cycle through the channels.
 struct FrameUnpacker {
     frame: usize,
+    digital: usize,
+    /// One word for each digital channel.
+    block: usize,
     carry: Vec<u8>,
     out: Vec<u8>,
+    /// Bytes at the front of `out` already returned.
+    returned: usize,
+    analog: Option<AnalogUnpacker>,
 }
 
 impl FrameUnpacker {
-    fn new(channels: usize) -> Self {
-        FrameUnpacker { frame: channels * 4, carry: Vec::new(), out: Vec::new() }
+    fn new(plan: &Plan, analog: Option<AnalogUnpacker>) -> Self {
+        FrameUnpacker {
+            frame: (plan.digital_words() + if plan.analog.is_empty() { 0 } else { plan.analog_words() }) * 4,
+            digital: plan.digital_words() * 4,
+            block: plan.channels * 4,
+            carry: Vec::new(),
+            out: Vec::new(),
+            returned: 0,
+            analog,
+        }
+    }
+
+    /// Unpacks whole frames, analog on a thread of its own as either can take most of a core.
+    fn unpack(&mut self, frames: &[u8]) {
+        let FrameUnpacker { frame, digital, block, out, analog, .. } = self;
+        let mut unpack_digital = || {
+            for f in frames.chunks_exact(*frame) {
+                for block in f[..*digital].chunks_exact(*block) {
+                    Self::unpack_frame(block, out);
+                }
+            }
+        };
+        let Some(a) = analog else { return unpack_digital() };
+        if frames.len() < THREAD_MIN_BYTES {
+            unpack_digital();
+            return a.lanes.unpack(frames, *frame, *digital);
+        }
+        std::thread::scope(|scope| {
+            scope.spawn(|| a.lanes.unpack(frames, *frame, *digital));
+            unpack_digital();
+        });
+    }
+
+    /// Passes on what was unpacked, keeping back digital samples whose analog ones are
+    /// still on their way.
+    fn finish(&mut self) -> &[u8] {
+        let Some(a) = &mut self.analog else {
+            self.returned = self.out.len();
+            return &self.out;
+        };
+        a.finish();
+        let drop = a.skip_digital.min(self.out.len() / 2);
+        a.skip_digital -= drop;
+        self.out.drain(..drop * 2);
+        self.returned = self.out.len().saturating_sub(a.hold_digital * 2);
+        &self.out[..self.returned]
     }
 
     fn unpack_frame(frame: &[u8], out: &mut Vec<u8>) {
@@ -278,24 +429,180 @@ impl FrameUnpacker {
 
 impl Unpack for FrameUnpacker {
     fn push<'a>(&'a mut self, mut input: &'a [u8]) -> &'a [u8] {
-        self.out.clear();
-        self.out.reserve((input.len() / self.frame + 1) * 64);
+        self.out.drain(..self.returned);
+        self.returned = 0;
+        self.out.reserve((input.len() / self.frame + 1) * (self.digital / self.block) * 64);
         if !self.carry.is_empty() {
             let take = (self.frame - self.carry.len()).min(input.len());
             self.carry.extend_from_slice(&input[..take]);
             input = &input[take..];
             if self.carry.len() < self.frame {
+                if let Some(a) = &mut self.analog {
+                    a.ready.iter_mut().for_each(Vec::clear);
+                }
                 return &[];
             }
-            Self::unpack_frame(&self.carry, &mut self.out);
-            self.carry.clear();
+            let mut whole = std::mem::take(&mut self.carry);
+            self.unpack(&whole);
+            whole.clear();
+            self.carry = whole;
         }
-        let frames = input.chunks_exact(self.frame);
-        self.carry.extend_from_slice(frames.remainder());
-        for f in frames {
-            Self::unpack_frame(f, &mut self.out);
+        let (frames, rest) = input.split_at(input.len() / self.frame * self.frame);
+        self.carry.extend_from_slice(rest);
+        self.unpack(frames);
+        self.finish()
+    }
+}
+
+/// Up to `LANES` analog channels, filtered together.
+struct LaneGroup {
+    filter: LaneFilter,
+    raw: Vec<Lane>,
+    volts: Vec<[f32; LANES]>,
+    /// Samples of each channel still to be thrown away.
+    skip: [usize; LANES],
+}
+
+impl LaneGroup {
+    fn run(&mut self) {
+        self.filter.run(&self.raw, &mut self.volts);
+        self.raw.clear();
+    }
+}
+
+/// Samples filtered at a time, few enough to stay in the processor's cache.
+const FILTER_BLOCK: usize = 256;
+
+struct AnalogLanes {
+    channels: usize,
+    groups: Vec<LaneGroup>,
+}
+
+impl AnalogLanes {
+    /// Reads the analog blocks that follow `digital` bytes in each frame.
+    fn unpack(&mut self, frames: &[u8], frame: usize, digital: usize) {
+        for words in frames.chunks_exact(frame).map(|f| &f[digital..]) {
+            for round in words.chunks_exact(12 * self.channels) {
+                for (group, blocks) in self.groups.iter_mut().zip(round.chunks(12 * LANES)) {
+                    let mut raw = [[0.0; LANES]; 8];
+                    for (lane, block) in blocks.chunks_exact(12).enumerate() {
+                        for (pair, b) in block.chunks_exact(3).enumerate() {
+                            let (lo, hi) = (b[0] as u16 | (b[1] as u16) << 8, b[1] as u16 >> 4 | (b[2] as u16) << 4);
+                            // Moving 12 bits to the top and back extends the sign.
+                            raw[pair * 2][lane] = ((lo << 4) as i16 >> 4) as f64;
+                            raw[pair * 2 + 1][lane] = ((hi << 4) as i16 >> 4) as f64;
+                        }
+                    }
+                    group.raw.extend_from_slice(&raw);
+                    if group.raw.len() >= FILTER_BLOCK {
+                        group.run();
+                    }
+                }
+            }
         }
-        &self.out
+        self.groups.iter_mut().for_each(LaneGroup::run);
+    }
+}
+
+/// Corrects analog samples and lines them up with the digital ones.
+struct AnalogUnpacker {
+    lanes: AnalogLanes,
+    /// Volts of each channel from the latest data.
+    ready: Vec<Vec<f32>>,
+    /// Digital samples to drop at the start, while the filters settle.
+    skip_digital: usize,
+    /// The device delivers analog samples this many digital samples late.
+    hold_digital: usize,
+}
+
+impl AnalogUnpacker {
+    fn new(plan: &Plan, corrections: &[Correction]) -> Self {
+        let step = plan.step();
+        let extra = plan.analog_delay();
+        let settle = corrections.iter().map(|c| c.settle).max().unwrap_or(0);
+        // The capture starts at the time of analog sample `first` before the filter's delay.
+        let first = settle.max((extra / step).ceil().max(0.0) as u64);
+        let longest = corrections.iter().fold(0.0f64, |d, c| d.max(c.delay));
+        let groups = corrections
+            .chunks(LANES)
+            .map(|g| LaneGroup {
+                filter: LaneFilter::new(g),
+                raw: Vec::new(),
+                volts: Vec::new(),
+                skip: std::array::from_fn(|l| g.get(l).map_or(0, |c| first as usize + c.delay.round() as usize)),
+            })
+            .collect();
+        AnalogUnpacker {
+            lanes: AnalogLanes { channels: corrections.len(), groups },
+            ready: vec![Vec::new(); corrections.len()],
+            skip_digital: (first as f64 * step - extra).round() as usize,
+            hold_digital: (longest * step + extra).ceil().max(0.0) as usize,
+        }
+    }
+
+    fn finish(&mut self) {
+        for (i, g) in self.lanes.groups.iter_mut().enumerate() {
+            for lane in 0..(self.lanes.channels - i * LANES).min(LANES) {
+                let skip = g.skip[lane].min(g.volts.len());
+                g.skip[lane] -= skip;
+                let ready = &mut self.ready[i * LANES + lane];
+                ready.clear();
+                ready.extend(g.volts[skip..].iter().map(|v| v[lane]));
+            }
+            g.volts.clear();
+        }
+    }
+}
+
+/// Samples ready to be stored.
+#[derive(Default)]
+struct Batch {
+    digital: Vec<u8>,
+    analog: Vec<Vec<f32>>,
+}
+
+/// Stores one transfer's samples while unpacking the next one, as a single core can't do
+/// both at the highest rates.
+struct MixedPipeline {
+    unpacker: FrameUnpacker,
+    ready: Batch,
+    next: Batch,
+}
+
+impl MixedPipeline {
+    fn new(plan: &Plan, corrections: &[Correction]) -> Self {
+        let unpacker = FrameUnpacker::new(plan, Some(AnalogUnpacker::new(plan, corrections)));
+        MixedPipeline { unpacker, ready: Batch::default(), next: Batch::default() }
+    }
+
+    /// Returns false once `sink` has all it wants.
+    fn push(&mut self, raw: &[u8], sink: &mut dyn FnMut(&[u8]) -> bool, analog_sink: &mut dyn FnMut(usize, &[f32])) -> bool {
+        let MixedPipeline { unpacker, ready, next } = self;
+        let more = std::thread::scope(|scope| {
+            scope.spawn(|| {
+                next.digital.clear();
+                next.digital.extend_from_slice(unpacker.push(raw));
+                if let Some(a) = &mut unpacker.analog {
+                    std::mem::swap(&mut next.analog, &mut a.ready);
+                    a.ready.resize_with(next.analog.len(), Vec::new);
+                }
+            });
+            for (ch, volts) in ready.analog.iter().enumerate().filter(|(_, v)| !v.is_empty()) {
+                analog_sink(ch, volts);
+            }
+            ready.digital.is_empty() || sink(&ready.digital)
+        });
+        std::mem::swap(ready, next);
+        more
+    }
+}
+
+/// Passes transfers on as they are.
+struct Raw;
+
+impl Unpack for Raw {
+    fn push<'a>(&'a mut self, input: &'a [u8]) -> &'a [u8] {
+        input
     }
 }
 
@@ -399,6 +706,11 @@ impl Session {
         Ok(r[3])
     }
 
+    fn serial(&mut self) -> Result<u64, String> {
+        let r = self.command(&[CMD_EEPROM_READ, 0x33, 0x81, 0x08, 0x00, 0x08, 0x00], 8)?;
+        Ok(u64::from_le_bytes(r[..8].try_into().unwrap()))
+    }
+
     fn fpga_answers(&mut self) -> Result<bool, String> {
         self.write(&[(REG_SCRATCH, 0xaa)])?;
         self.write(&[(REG_SCRATCH, 0xaa)])?;
@@ -495,8 +807,7 @@ pub fn scan(fw_dirs: &[PathBuf]) -> Vec<DeviceInfo> {
         .map(|(i, d)| {
             let needs_winusb = usb_needs_winusb_driver(d);
             let missing = !needs_winusb && !firmware_imported(fw_dirs);
-            // The boot loader is always on USB 2, whatever the port can do.
-            let usb3 = in_boot_loader(d) || !matches!(d.speed(), Some(nusb::Speed::High | nusb::Speed::Full));
+            let usb3 = maybe_usb3(d);
             DeviceInfo {
                 id: format!("{ID_PREFIX}{i}"),
                 name: NAME.into(),
@@ -533,21 +844,60 @@ pub fn scan(fw_dirs: &[PathBuf]) -> Vec<DeviceInfo> {
                 serial_number: None,
                 paired: None,
                 scope: None,
+                analog: Some(analog_spec(usb3)),
             }
         })
         .collect()
+}
+
+/// The boot loader is always on USB 2, whatever the port can do.
+fn maybe_usb3(d: &nusb::DeviceInfo) -> bool {
+    in_boot_loader(d) || !matches!(d.speed(), Some(nusb::Speed::High | nusb::Speed::Full))
 }
 
 pub struct LogicPro16 {
     index: usize,
     fw_dirs: Vec<PathBuf>,
     threshold: f64,
+    analog: AnalogSettings,
+    /// Channels the trigger looks at.
+    trigger: Vec<u8>,
+    notice: Option<String>,
 }
 
 impl LogicPro16 {
     pub fn new(id: &str, fw_dirs: Vec<PathBuf>) -> Result<LogicPro16, String> {
         let index = id.strip_prefix(ID_PREFIX).and_then(|i| i.parse().ok()).ok_or_else(|| format!("Bad Saleae device id {id}"))?;
-        Ok(LogicPro16 { index, fw_dirs, threshold: DEFAULT_THRESHOLD })
+        Ok(LogicPro16 { index, fw_dirs, threshold: DEFAULT_THRESHOLD, analog: Default::default(), trigger: Vec::new(), notice: None })
+    }
+
+    /// What to record on this link, or why it can't be done.
+    fn plan(&self, samplerate: u64, usb3: bool) -> Result<Plan, String> {
+        let mhz = |r: u64| r as f64 / 1e6;
+        let AnalogSettings { channels, samplerate: analog_rate } = &self.analog;
+        let plan = Plan::new(samplerate, channels, if channels.is_empty() { 0 } else { *analog_rate }, usb3).ok_or_else(|| {
+            let max = mhz(supported_rates(usb3).last().copied().unwrap_or(0));
+            if !channels.is_empty() && *analog_rate > samplerate {
+                format!("{NAME}: the analog sample rate can't be higher than the digital one ({} MS/s).", mhz(samplerate))
+            } else if !channels.is_empty() {
+                format!(
+                    "{NAME} can't record {} analog channel{} at {} MS/s next to digital at {} MS/s{}. Lower a sample rate or use fewer analog channels.",
+                    channels.len(),
+                    if channels.len() == 1 { "" } else { "s" },
+                    mhz(*analog_rate),
+                    mhz(samplerate),
+                    if usb3 { "" } else { " at USB 2 speed" }
+                )
+            } else {
+                format!("{NAME} is connected at USB 2 speed, which allows up to {max} MS/s. Choose a lower sample rate or use a USB 3 port and cable.")
+            }
+        })?;
+        if let Some(c) = self.trigger.iter().find(|&&c| c as usize >= plan.channels) {
+            let last = plan.channels - 1;
+            let recorded = if last == 0 { "only D0".into() } else { format!("only D0 to D{last}") };
+            return Err(format!("The trigger uses D{c}, but {NAME} records {recorded} with these settings. Move the trigger, or lower a sample rate."));
+        }
+        Ok(plan)
     }
 
     fn boot(&self, dev: &nusb::Device) -> Result<(), String> {
@@ -648,6 +998,34 @@ impl Driver for LogicPro16 {
         self.threshold = volts;
     }
 
+    fn prepare(&mut self, opts: &StartOptions) -> Result<(), String> {
+        self.analog = opts.analog.clone().unwrap_or_default();
+        self.analog.channels.sort_unstable();
+        self.analog.channels.dedup();
+        if let Some(c) = self.analog.channels.iter().find(|&&c| c as usize >= CHANNELS) {
+            return Err(format!("{NAME} has no analog channel A{c}"));
+        }
+        if !self.analog.channels.is_empty() && !ANALOG_RATES.contains(&self.analog.samplerate) {
+            return Err(format!("Unsupported {NAME} analog sample rate {}", self.analog.samplerate));
+        }
+        self.trigger = opts.trigger.iter().map(|t| t.channel).chain(opts.pulse_trigger.iter().map(|p| p.channel)).collect();
+        // Checked again once the firmware runs and the link's speed is certain.
+        let usb3 = connected().get(self.index).is_none_or(maybe_usb3);
+        self.plan(opts.samplerate, usb3).map(|_| ())
+    }
+
+    fn analog_channels(&self) -> Vec<String> {
+        self.analog.channels.iter().map(|c| format!("A{c}")).collect()
+    }
+
+    fn analog_samplerate(&self) -> Option<u64> {
+        (!self.analog.channels.is_empty()).then_some(self.analog.samplerate)
+    }
+
+    fn notice(&self) -> Option<String> {
+        self.notice.clone()
+    }
+
     fn acquire(
         &mut self,
         samplerate: u64,
@@ -655,14 +1033,32 @@ impl Driver for LogicPro16 {
         stop: &AtomicBool,
         progress: &dyn Fn(&str),
     ) -> Result<(), String> {
+        self.acquire_mixed(samplerate, sink, &mut |_, _| {}, stop, progress)
+    }
+
+    fn acquire_mixed(
+        &mut self,
+        samplerate: u64,
+        sink: &mut dyn FnMut(&[u8]) -> bool,
+        analog_sink: &mut dyn FnMut(usize, &[f32]),
+        stop: &AtomicBool,
+        progress: &dyn Fn(&str),
+    ) -> Result<(), String> {
+        self.notice = None;
         let (iface, mut session) = self.connect(progress)?;
         let mut data = iface.endpoint::<Bulk, In>(EP_DATA_IN).map_err(|e| format!("Opening {NAME} data endpoint: {e}"))?;
         let usb3 = data.max_packet_size() >= 1024;
-        let channels = channels_at(samplerate, usb3).ok_or_else(|| {
-            let max = supported_rates(usb3).last().copied().unwrap_or(0) / 1_000_000;
-            format!("{NAME} is connected at USB 2 speed, which allows up to {max} MS/s. Choose a lower sample rate or use a USB 3 port and cable.")
-        })?;
-        let regs = capture_registers(samplerate, channels, self.threshold)?;
+        let plan = self.plan(samplerate, usb3)?;
+        let regs = capture_registers(&plan, self.threshold)?;
+        let corrections = if plan.analog.is_empty() {
+            None
+        } else {
+            let found = corrections(session.serial()?, plan.analog_rate, &plan.analog);
+            if found.is_none() {
+                self.notice = Some(NOT_CALIBRATED.into());
+            }
+            Some(found.unwrap_or_else(|| vec![Correction::nominal(); plan.analog.len()]))
+        };
 
         session.power(true)?;
         let status = session.status()?;
@@ -678,7 +1074,7 @@ impl Driver for LogicPro16 {
         // Without this the device can hang after an earlier overflow.
         data.clear_halt().wait().map_err(|e| format!("Resetting {NAME} data endpoint: {e}"))?;
         session.expect(&[CMD_ARM], &[7, 0])?;
-        let (size, count, stall) = transfer_params(samplerate * channels as u64 / 8);
+        let (size, count, stall) = transfer_params(plan.bytes_per_s());
         for _ in 0..count {
             data.submit(Buffer::new(size));
         }
@@ -704,7 +1100,27 @@ impl Driver for LogicPro16 {
             }
             more && problem.is_none()
         };
-        let result = stream_bulk_in(data, size, channels, &mut FrameUnpacker::new(channels), stall, 64, &mut checked_sink, stop);
+        // The stall message counts samples as if all data were digital.
+        let sample_bits = (plan.bytes_per_s() * 8 / samplerate) as usize;
+        let result = match corrections {
+            None => {
+                let mut unpacker = FrameUnpacker::new(&plan, None);
+                stream_bulk_in(data, size, sample_bits, &mut unpacker, stall, 64, &mut checked_sink, stop)
+            }
+            Some(c) => {
+                let mut pipeline = MixedPipeline::new(&plan, &c);
+                let mut more = true;
+                let mut store = |raw: &[u8]| {
+                    more = pipeline.push(raw, &mut checked_sink, analog_sink);
+                    more
+                };
+                let result = stream_bulk_in(data, size, sample_bits, &mut Raw, stall, 64, &mut store, stop);
+                if more {
+                    pipeline.push(&[], &mut checked_sink, analog_sink);
+                }
+                result
+            }
+        };
         // A full buffer also stops the data altogether.
         let result = match (problem, result) {
             (Some(p), _) => Err(p),
@@ -774,9 +1190,136 @@ mod tests {
         assert_eq!(u32::from_le_bytes(RESEED_TO_ZERO[1..].try_into().unwrap()) ^ 0x8e35_4b24, 0);
     }
 
+    fn digital(samplerate: u64, channels: usize) -> Plan {
+        Plan { samplerate, channels, analog: vec![], analog_rate: 0, digital_blocks: 1, analog_blocks: 1 }
+    }
+
+    #[test]
+    fn analog_takes_room_from_digital() {
+        let all: Vec<u8> = (0..16).collect();
+        let at = |mhz: f64, n: usize, a: f64, usb3| Plan::new((mhz * 1e6) as u64, &all[..n], (a * 1e6) as u64, usb3).map(|p| p.channels);
+        assert_eq!(at(100.0, 4, 12.5, true), Some(16)); // exactly the link's limit
+        assert_eq!(at(125.0, 4, 12.5, true), Some(8));
+        assert_eq!(at(500.0, 1, 50.0, true), Some(2));
+        assert_eq!(at(50.0, 16, 6.25, true), Some(16));
+        assert_eq!(at(50.0, 16, 12.5, true), None);
+        assert_eq!(at(6.25, 1, 12.5, true), None); // analog faster than digital
+        assert_eq!(at(500.0, 1, 0.78125, true), Some(1)); // 160 words per channel in a frame
+        assert_eq!(at(6.25, 8, 3.125, false), None);
+        assert_eq!(at(6.25, 4, 3.125, false), Some(16));
+        let spec = analog_spec(true);
+        let rate = SAMPLERATES.iter().position(|&r| r == 500_000_000).unwrap();
+        assert_eq!(spec.digital[5][0][rate], 2);
+        assert_eq!((spec.digital.len(), spec.digital[0].len(), spec.digital[0][0].len()), (6, 16, SAMPLERATES.len()));
+    }
+
+    #[test]
+    fn analog_registers_match_the_documented_frame() {
+        // Three digital channels don't occur here, but it is the example there is.
+        let plan = Plan { samplerate: 6_250_000, channels: 3, analog: vec![3, 10], analog_rate: 1_562_500, digital_blocks: 1, analog_blocks: 1 };
+        let regs = capture_registers(&plan, 1.5).unwrap();
+        let get = |reg| regs.iter().find(|r| r.0 == reg).unwrap().1;
+        assert_eq!([0x0e, 0x0d, 0x08, 0x09, 0x0a, 0x1b].map(get), [3, 6, 0x08, 0x04, 32, 0]);
+        let p = Plan::new(6_250_000, &[3, 10], 1_562_500, true).unwrap();
+        assert_eq!((p.digital_blocks, p.analog_blocks), (1, 1));
+        let fast = Plan::new(50_000_000, &[0], 50_000_000, true).unwrap();
+        let regs = capture_registers(&fast, 1.5).unwrap();
+        assert_eq!(regs.iter().find(|r| r.0 == 0x0a).unwrap().1, 0);
+        assert_eq!((fast.digital_blocks, fast.analog_blocks), (1, 4));
+    }
+
+    #[test]
+    fn mixed_frames_line_up_in_time() {
+        // Digital sample t is the low bits of t; analog sample i of channel k holds a code
+        // that tells i and k apart.
+        for (rate, analog_rate, inputs) in [
+            (6_250_000u64, 1_562_500u64, vec![3u8, 10]),
+            (20_000_000, 12_500_000, vec![0]),
+            (12_500_000, 12_500_000, vec![0, 1, 2, 5, 15]),
+            (50_000_000, 6_250_000, (0..16).collect()),
+        ] {
+            let plan = Plan::new(rate, &inputs, analog_rate, true).unwrap();
+            let code = |i: usize, k: usize| ((i * 5 + k * 300) % 4096) as i32 - 2048;
+            let frames = 200;
+            let mut bytes = Vec::new();
+            for f in 0..frames {
+                for b in 0..plan.digital_blocks {
+                    for c in 0..plan.channels {
+                        let t0 = (f * plan.digital_blocks + b) * 32;
+                        let word = (0..32).fold(0u32, |w, k| w << 1 | ((t0 + k) >> c & 1) as u32);
+                        bytes.extend(word.to_le_bytes());
+                    }
+                }
+                for b in 0..plan.analog_blocks {
+                    for k in 0..inputs.len() {
+                        let i0 = (f * plan.analog_blocks + b) * 8;
+                        let v = (0..8).fold(0u128, |v, j| v | ((code(i0 + j, k) & 0xfff) as u128) << (12 * j));
+                        bytes.extend(&v.to_le_bytes()[..12]);
+                    }
+                }
+            }
+            for chunk in [5, 1000, bytes.len()] {
+                let mut analog = vec![Vec::new(); inputs.len()];
+                let mut nominal = Correction::nominal();
+                nominal.settle = 20;
+                let fix = vec![nominal; inputs.len()];
+                let mut u = MixedPipeline::new(&plan, &fix);
+                let mut out = Vec::new();
+                for c in bytes.chunks(chunk).chain([&[][..]]) {
+                    let mut sink = |d: &[u8]| {
+                        out.extend_from_slice(d);
+                        true
+                    };
+                    assert!(u.push(c, &mut sink, &mut |ch, v| analog[ch].extend_from_slice(v)));
+                }
+                let times: Vec<u16> = out.chunks_exact(2).map(|b| u16::from_le_bytes([b[0], b[1]])).collect();
+                let extra = plan.analog_delay();
+                let first = 20usize.max((extra / plan.step()).ceil().max(0.0) as usize);
+                let start = (first as f64 * plan.step() - extra).round();
+                let mask = ((1u32 << plan.channels) - 1) as usize;
+                assert!(times.iter().enumerate().all(|(i, &t)| t as usize == (start as usize + i) & mask));
+                for (k, got) in analog.iter().enumerate() {
+                    // Analog for all the digital samples handed out has arrived.
+                    assert!(got.len() as f64 * plan.step() >= times.len() as f64, "{} {}", got.len(), times.len());
+                    assert!(times.len() as f64 > frames as f64 * plan.digital_blocks as f64 * 32.0 - start - extra.max(0.0) - 2.0);
+                    for (j, v) in got.iter().enumerate() {
+                        let want = -10.6 + (code(first + j, k) + 2048) as f32 / 4095.0 * 21.2;
+                        assert!((v - want).abs() < 1e-3, "channel {k} sample {j}: {v} {want}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    #[ignore]
+    fn analog_unpacking_speed() {
+        for (rate, analog_rate, n) in [(50_000_000u64, 50_000_000u64, 3u8), (50_000_000, 6_250_000, 16), (500_000_000, 50_000_000, 1), (100_000_000, 12_500_000, 4)] {
+            let plan = Plan::new(rate, &(0..n).collect::<Vec<_>>(), analog_rate, true).unwrap();
+            let data = vec![0x5a; 512 * 1024];
+            let mut sum = 0.0;
+            let mut u = MixedPipeline::new(&plan, &vec![Correction::nominal(); n as usize]);
+            let t0 = Instant::now();
+            for _ in 0..1000 {
+                u.push(&data, &mut |d| d.len() > 1, &mut |_, v| sum += v[0]);
+            }
+            let real = 1000.0 * data.len() as f64 / plan.bytes_per_s() as f64;
+            eprintln!("{} MB/s: {:.0}% of one core", plan.bytes_per_s() / 1_000_000, t0.elapsed().as_secs_f64() / real * 100.0);
+        }
+    }
+
+    #[test]
+    fn a_trigger_on_an_unrecorded_channel_is_refused() {
+        let mut d = LogicPro16::new(&format!("{ID_PREFIX}99"), vec![]).unwrap();
+        d.trigger = vec![3, 9];
+        assert!(d.plan(125_000_000, true).is_ok());
+        let e = d.plan(250_000_000, true).unwrap_err();
+        assert!(e.contains("D9") && e.contains("D0 to D7"), "{e}");
+    }
+
     #[test]
     fn channels_fit_the_link() {
-        let at = |mhz: f64, usb3| channels_at((mhz * 1e6) as u64, usb3);
+        let at = |mhz: f64, usb3| Plan::new((mhz * 1e6) as u64, &[], 0, usb3).map(|p| p.channels);
         assert_eq!([125.0, 250.0, 500.0].map(|r| at(r, true)), [Some(16), Some(8), Some(4)]);
         assert_eq!([12.5, 25.0, 50.0, 125.0, 250.0, 500.0].map(|r| at(r, false)), [Some(16), Some(8), Some(4), Some(2), Some(1), None]);
         assert_eq!(supported_rates(true).last(), Some(&500_000_000));
@@ -786,7 +1329,7 @@ mod tests {
 
     #[test]
     fn registers_follow_rate_channels_and_threshold() {
-        let get = |rate, ch, volts, reg| capture_registers(rate, ch, volts).unwrap().iter().find(|r| r.0 == reg).unwrap().1;
+        let get = |rate, ch, volts, reg| capture_registers(&digital(rate, ch), volts).unwrap().iter().find(|r| r.0 == reg).unwrap().1;
         // (rate, channels) -> divider low, high-speed mode, words per frame, pacing
         for (rate, ch, want) in [
             (500_000_000, 4, [0, 0, 4, 2]),
@@ -801,8 +1344,8 @@ mod tests {
         assert_eq!([0x06, 0x07].map(|r| get(1_000_000, 16, 1.5, r)), [0xff, 0xff]);
         assert_eq!([0x06, 0x07].map(|r| get(250_000_000, 8, 1.5, r)), [0xff, 0x00]);
         assert_eq!([0.6, 0.9, 1.5, 0.0, 5.0].map(|v| get(1_000_000, 16, v, 0x12)), [1, 2, 4, 1, 4]);
-        assert!(capture_registers(3_000_000, 16, 1.5).is_err());
-        assert!(capture_registers(500_000, 16, 1.5).is_err());
+        assert!(capture_registers(&digital(3_000_000, 16), 1.5).is_err());
+        assert!(capture_registers(&digital(500_000, 16), 1.5).is_err());
         for &r in SAMPLERATES {
             let n = BASE_CLOCK_HZ / r;
             assert!(BASE_CLOCK_HZ % r == 0 && (matches!(n, 1 | 2 | 4) || n % 5 == 0), "{r}");
@@ -834,7 +1377,7 @@ mod tests {
                 .collect();
             let bytes: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
             for step in [1, 3, 4, 7, 64, bytes.len()] {
-                let mut u = FrameUnpacker::new(channels);
+                let mut u = FrameUnpacker::new(&digital(1_000_000, channels), None);
                 let got: Vec<u8> = bytes.chunks(step).flat_map(|c| u.push(c).to_vec()).collect();
                 assert_eq!(got, want, "{channels} channels, {step} bytes at a time");
             }
@@ -897,6 +1440,42 @@ mod tests {
         assert!(!failed);
     }
 
+    /// The highest loads, through the engine, so storing the samples has to keep up too.
+    #[test]
+    #[ignore]
+    fn live_analog_load() {
+        let mut failed = Vec::new();
+        for (rate, analog_rate, n) in [
+            (50_000_000u64, 6_250_000u64, 16u8),
+            (50_000_000, 50_000_000, 2),
+            (50_000_000, 50_000_000, 3),
+            (500_000_000, 50_000_000, 1),
+            (100_000_000, 12_500_000, 4),
+            (12_500_000, 12_500_000, 10),
+        ] {
+            let engine = crate::engine::Engine::new();
+            engine.set_firmware_dirs(hardware_fw());
+            let opts: StartOptions = serde_json::from_value(serde_json::json!({
+                "deviceId": format!("{ID_PREFIX}0"), "samplerate": rate, "sampleLimit": rate * 3,
+                "analog": {"channels": (0..n).collect::<Vec<_>>(), "samplerate": analog_rate},
+            }))
+            .unwrap();
+            engine.start(opts).unwrap();
+            let t0 = Instant::now();
+            while !matches!(engine.status().state, crate::engine::AcqState::Done | crate::engine::AcqState::Error) && t0.elapsed().as_secs() < 15 {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            engine.stop();
+            let st = engine.status();
+            eprintln!("{} + {n} x {} MS/s: {:?} {} {} samples, analog {:?}, {:?} notice {:?}", rate / 1_000_000, analog_rate as f64 / 1e6,
+                st.state, st.message, st.samples, st.analog_channels.iter().map(|a| a.samples).min(), t0.elapsed(), st.notice);
+            if st.state != crate::engine::AcqState::Done {
+                failed.push((rate, analog_rate, n));
+            }
+        }
+        assert!(failed.is_empty(), "{failed:?}");
+    }
+
     /// Loads the bitstream in PRO16_FW over the one that is running.
     #[test]
     #[ignore]
@@ -918,7 +1497,7 @@ mod tests {
             let (iface, mut s) = drv.connect(&|_| {}).unwrap();
             let mut data = iface.endpoint::<Bulk, In>(EP_DATA_IN).unwrap();
             s.power(true).unwrap();
-            s.write(&capture_registers(rate, channels, 1.5).unwrap()).unwrap();
+            s.write(&capture_registers(&digital(rate, channels), 1.5).unwrap()).unwrap();
             data.clear_halt().wait().unwrap();
             s.expect(&[CMD_ARM], &[7, 0]).unwrap();
             // 40 ms of samples.
@@ -932,7 +1511,7 @@ mod tests {
                 std::thread::sleep(Duration::from_millis(4));
                 s.write(&[(REG_POWER, v)]).unwrap();
             }
-            let mut unpacker = FrameUnpacker::new(channels);
+            let mut unpacker = FrameUnpacker::new(&digital(1_000_000, channels), None);
             let (mut prev, mut edges, mut near) = (0u16, [0u32; 16], [0u32; 16]);
             let mut last = [0u64; 16];
             let mut at = 0u64;

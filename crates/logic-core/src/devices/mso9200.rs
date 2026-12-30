@@ -901,6 +901,7 @@ pub fn scan(fw_dirs: &[PathBuf]) -> Vec<DeviceInfo> {
                 pid: None,
                 serial_number: None,
                 paired: None,
+                analog: None,
                 scope: Some(ScopeSpec {
                     channels: vec!["CH1".into(), "CH2".into()],
                     ranges_mv: RANGES.iter().map(|r| r.0).collect(),

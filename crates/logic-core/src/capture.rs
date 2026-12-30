@@ -12,7 +12,7 @@
 //! last sample, and a mask of channels that toggled inside it, letting
 //! rendering and edge search skip millions of idle samples.
 
-use crate::analog::{AnalogSnapshot, AnalogStore};
+use crate::analog::{AnalogSnapshot, AnalogStore, AnalogTiming};
 use parking_lot::Mutex;
 use std::ops::{BitOr, BitOrAssign, BitXor};
 use std::sync::Arc;
@@ -508,6 +508,19 @@ impl Capture {
     pub fn append_analog(&self, channel: usize, samples: &[f32]) {
         let analog = self.state.lock().analog.clone();
         analog.append(channel, samples);
+    }
+
+    /// Keep another capture's analog samples, sharing them.
+    pub fn share_analog(&self, analog: &AnalogSnapshot) {
+        self.state.lock().analog = Arc::new(AnalogStore::from_snapshot(analog));
+    }
+
+    pub fn analog_timing(&self) -> AnalogTiming {
+        self.state.lock().analog.timing()
+    }
+
+    pub fn set_analog_timing(&self, timing: AnalogTiming) {
+        self.state.lock().analog.set_timing(timing);
     }
 
     pub fn analog_snapshot(&self) -> AnalogSnapshot {

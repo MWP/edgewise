@@ -1257,6 +1257,7 @@ pub fn scan(fw_dirs: &[PathBuf]) -> Vec<DeviceInfo> {
             serial_number: None,
             paired: None,
             scope: None,
+            analog: None,
         })
     })
     .collect()
@@ -1931,6 +1932,7 @@ printf 'noop' > squashfs-root/usr/bin/other
             pretrigger_time: 0.1,
             voltage_threshold: None,
             scope: Default::default(),
+            analog: None,
             repeat: false,
         };
         e.start(opts).expect("engine.start failed");

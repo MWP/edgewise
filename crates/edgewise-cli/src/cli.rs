@@ -60,6 +60,14 @@ pub struct CaptureArgs {
     #[arg(long, value_name = "VOLTS")]
     pub threshold: Option<f64>,
 
+    /// Inputs to also record as analog, e.g. 0,4,8 (for devices that stream both, such as the Logic Pro 16)
+    #[arg(long, value_name = "CHANNELS", value_delimiter = ',')]
+    pub analog: Vec<u8>,
+
+    /// Analog sample rate, e.g. 6.25M (default: chosen by the device)
+    #[arg(long = "analog-rate", value_name = "RATE", requires = "analog")]
+    pub analog_rate: Option<String>,
+
     /// Maximum wait time for trigger + capture completion (e.g. 15s)
     #[arg(long)]
     pub timeout: Option<String>,

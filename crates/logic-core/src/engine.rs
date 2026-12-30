@@ -2,7 +2,7 @@
 //! and decoder instances. All methods are cheap except where noted; heavy
 //! work runs on background threads.
 
-use crate::analog::AnalogChannelMeta;
+use crate::analog::{AnalogChannelMeta, AnalogTiming};
 use crate::analyze::{self, Anomaly, AutoDetectResult, ChannelStats};
 use crate::bursts::{self, SegmentDetail, SegmentPage};
 use crate::capture::{channel_mask, unitsize_for_channels, Capture, Snapshot, MAX_CHANNELS};
@@ -50,6 +50,9 @@ pub struct StartOptions {
     /// Front end and analog trigger, for oscilloscopes.
     #[serde(default)]
     pub scope: devices::ScopeSettings,
+    /// Inputs to also record as analog, on devices that stream both.
+    #[serde(default)]
+    pub analog: Option<devices::AnalogSettings>,
     /// On devices with their own memory: capture again and again until stopped,
     /// each capture replacing the one before.
     #[serde(default)]
@@ -86,6 +89,8 @@ pub struct Status {
     pub decode_gen: u64,
     /// Seconds kept before the trigger when the memory cap cut the pre-trigger time short.
     pub pretrigger_kept: Option<f64>,
+    /// Something the user should know about the last capture.
+    pub notice: Option<String>,
     /// Active non-destructive glitch filter minimum pulse width in samples (0 = off).
     pub glitch_filter: u64,
     /// Synchronized analog channels attached to the active capture.
@@ -517,12 +522,17 @@ impl Engine {
             driver.set_voltage_threshold(v);
         }
         driver.set_sample_limit(opts.sample_limit);
+        driver.prepare(&opts)?;
         let channels = driver.channels();
         let block = driver.block_mode();
         let analog_names = if block { driver.block_analog_channels(opts.samplerate) } else { driver.analog_channels() };
         let cap = Arc::new(Capture::new(opts.samplerate, channels));
+        let analog_count = analog_names.len();
         if !analog_names.is_empty() {
             cap.set_analog_channels(analog_names, "V");
+            if let Some(rate) = driver.analog_samplerate() {
+                cap.set_analog_timing(AnalogTiming { step: opts.samplerate as f64 / rate as f64, offset: 0.0 });
+            }
         }
         self.replace_capture(cap.clone());
         {
@@ -530,6 +540,7 @@ impl Engine {
             st.state = AcqState::Starting;
             st.message.clear();
             st.pretrigger_kept = None;
+            st.notice = None;
             st.frames = 0;
             st.rejected = None;
             st.armed_at = None;
@@ -554,7 +565,9 @@ impl Engine {
                 return;
             }
             let unit = unitsize_for_channels(channels);
-            let (pre_samples, capped) = pretrigger_samples(opts.pretrigger_time, opts.samplerate, unit);
+            // Memory for analog samples, spread over the digital ones.
+            let analog_bytes = (4.0 * analog_count as f64 / cap.analog_timing().step).ceil() as usize;
+            let (pre_samples, capped) = pretrigger_samples(opts.pretrigger_time, opts.samplerate, unit + analog_bytes);
             let capped = capped && opts.sample_limit == 0;
             let feeder = std::cell::RefCell::new(Feeder::with_pulse(
                 cap,
@@ -590,6 +603,7 @@ impl Engine {
             let progress = |m: &str| status.lock().message = m.to_string();
             let res = driver.acquire_mixed(opts.samplerate, &mut sink, &mut analog_sink, &control2.stop, &progress);
             let mut st = status.lock();
+            st.notice = driver.notice();
             match res {
                 Ok(()) => {
                     st.state = AcqState::Done;
@@ -657,6 +671,7 @@ impl Engine {
         st.state = AcqState::Idle;
         st.message.clear();
         st.pretrigger_kept = None;
+        st.notice = None;
     }
 
     pub fn status(&self) -> Status {
@@ -743,6 +758,7 @@ impl Engine {
             st.state = AcqState::Done;
             st.message.clear();
             st.pretrigger_kept = None;
+            st.notice = None;
         }
         if let Some(ref s) = session {
             if s.glitch_filter > 1 {
@@ -785,6 +801,7 @@ impl Engine {
             st.state = AcqState::Done;
             st.message.clear();
             st.pretrigger_kept = None;
+            st.notice = None;
         }
         if let Some(ref s) = session {
             if s.glitch_filter > 1 {
@@ -823,6 +840,7 @@ impl Engine {
             st.state = AcqState::Done;
             st.message.clear();
             st.pretrigger_kept = None;
+            st.notice = None;
         }
         Ok(LoadedCapture {
             names: loaded.channel_names,
@@ -848,6 +866,7 @@ impl Engine {
             st.state = AcqState::Done;
             st.message.clear();
             st.pretrigger_kept = None;
+            st.notice = None;
         }
         Ok(LoadedCapture {
             names: loaded.channel_names,
@@ -1753,6 +1772,7 @@ mod tests {
             pretrigger_time: 0.01,
             voltage_threshold: None,
             scope: Default::default(),
+            analog: None,
             repeat: false,
         };
         e.start(opts).unwrap();
@@ -1776,6 +1796,7 @@ mod tests {
             pretrigger_time: 0.1,
             voltage_threshold: None,
             scope: Default::default(),
+            analog: None,
             repeat: false,
         }
     }
@@ -1933,6 +1954,7 @@ esac"#,
             pretrigger_time: 0.1,
             voltage_threshold: None,
             scope: Default::default(),
+            analog: None,
             repeat: false,
         };
         e.start(opts).unwrap();
@@ -1954,6 +1976,7 @@ esac"#,
             pretrigger_time: 0.1,
             voltage_threshold: None,
             scope: Default::default(),
+            analog: None,
             repeat: false,
         };
         e.start(opts).unwrap();
@@ -1980,6 +2003,7 @@ esac"#,
             pretrigger_time: 0.1,
             voltage_threshold: None,
             scope: Default::default(),
+            analog: None,
             repeat: false,
         };
         e.start(opts).unwrap();

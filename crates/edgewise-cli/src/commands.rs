@@ -592,6 +592,17 @@ fn cmd_capture(args: CaptureArgs) -> Result<CliOutcome, CliError> {
         }
     }
 
+    let analog = match (&dev.analog, args.analog.is_empty()) {
+        (_, true) => None,
+        (None, false) => return Err(CliError(format!("Device '{}' can't record analog next to digital", dev.name))),
+        (Some(spec), false) => Some(devices::AnalogSettings {
+            channels: args.analog.clone(),
+            samplerate: match &args.analog_rate {
+                Some(r) => parse_rate(r)?,
+                None => spec.default_samplerate.min(samplerate),
+            },
+        }),
+    };
     let trigger = parse_trigger_terms(&args.triggers)?;
     let pulse_trigger = match &args.pulse_trigger {
         Some(spec) => Some(parse_pulse_trigger(spec)?),
@@ -617,6 +628,7 @@ fn cmd_capture(args: CaptureArgs) -> Result<CliOutcome, CliError> {
             pretrigger_time: 0.1,
             voltage_threshold: args.threshold,
             scope: Default::default(),
+            analog,
             repeat: false,
         })
         .map_err(CliError)?;
@@ -651,6 +663,10 @@ fn cmd_capture(args: CaptureArgs) -> Result<CliOutcome, CliError> {
             final_status.message.clone()
         };
         return Err(CliError(msg));
+    }
+
+    if let Some(notice) = &final_status.notice {
+        eprintln!("note: {notice}");
     }
 
     let snap = engine.snapshot();

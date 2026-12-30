@@ -1,5 +1,9 @@
 //! sigrok session files (.sr), VCD import/export, and decoded protocol CSV/JSON export.
 
+/// Where analog samples lie, in captures that recorded them at another rate than digital ones.
+const EDGEWISE_ANALOG_ENTRY: &str = "edgewise-analog.json";
+
+use crate::analog::AnalogTiming;
 use crate::capture::{all_channels_mask, unitsize_for_channels, Capture, Snapshot, MAX_CHANNELS};
 use crate::decoders::{class, Annotation};
 use crate::session::{EdgewiseSession, EDGEWISE_SESSION_ENTRY, MAX_SESSION_JSON_BYTES};
@@ -614,6 +618,12 @@ pub fn save_sr_with_session(
             zip.write_all(&abuf).map_err(|x| e(&x))?;
         }
     }
+    let timing = snap.analog.timing();
+    if total_analog > 0 && timing != AnalogTiming::default() {
+        let json = serde_json::to_vec(&timing).map_err(|x| e(&x))?;
+        zip.start_file(EDGEWISE_ANALOG_ENTRY, opts).map_err(|x| e(&x))?;
+        zip.write_all(&json).map_err(|x| e(&x))?;
+    }
     if let Some(ref s) = clean_session {
         let json = serde_json::to_vec_pretty(s).map_err(|x| e(&x))?;
         zip.start_file(EDGEWISE_SESSION_ENTRY, opts).map_err(|x| e(&x))?;
@@ -829,6 +839,13 @@ pub fn load_sr_from_reader_with_rate_override<R: Read + std::io::Seek>(
             .map(|i| kv.get(&format!("analog{i}")).cloned().unwrap_or_else(|| format!("A{}", i - 1)))
             .collect();
         cap.set_analog_channels(analog_names, "V");
+        if let Ok(entry) = zip.by_name(EDGEWISE_ANALOG_ENTRY) {
+            let timing: Option<AnalogTiming> = serde_json::from_reader(entry.take(1024)).ok();
+            match timing {
+                Some(t) if t.is_valid() => cap.set_analog_timing(t),
+                _ => return Err(format!("Opening {label}: damaged {EDGEWISE_ANALOG_ENTRY}")),
+            }
+        }
         let file_names: Vec<String> = zip.file_names().filter_map(|n| n.ok().map(|s| s.into_owned())).collect();
         let mut abuf = Vec::new();
         let mut floats = Vec::new();
@@ -1453,6 +1470,22 @@ mod tests {
         assert_eq!(s.get(at_us(5.0)), 0b0101);
         assert_eq!(s.get(at_us(25.0)), 0b1010);
         assert_eq!(s.get(at_us(40.0)), 0);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn sr_roundtrip_preserves_a_separate_analog_rate() {
+        let cap = Capture::new(1_000_000, 2);
+        cap.append(&[1; 64]);
+        cap.set_analog_channels(vec!["A4".into()], "V");
+        let timing = AnalogTiming { step: 1.6, offset: 0.4 };
+        cap.set_analog_timing(timing);
+        cap.append_analog(0, &[1.0, 2.0, 3.0]);
+        let path = std::env::temp_dir().join("edgewise-analog-rate-roundtrip.sr");
+        save_sr(&cap.snapshot(), &["D0".into(), "D1".into()], &path).unwrap();
+        let snap = load_sr(&path).unwrap().0.snapshot();
+        assert_eq!(snap.analog.timing(), timing);
+        assert_eq!(snap.analog.samples(0, 0, 9), [1.0, 2.0, 3.0]);
         let _ = std::fs::remove_file(&path);
     }
 

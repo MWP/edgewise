@@ -60,6 +60,8 @@ Key flags:
 - `--duration <dur>` or `--samples <n>`: capture length (`20ms`, `500us`, `1s`, or exact sample count).
 - `--trigger <spec>`: repeatable, comma-separated `<ch>=<cond>` (`rising`, `falling`, `edge`, `high`, `low`), e.g. `--trigger D5=high,D6=rising`.
 - `--pulse-trigger <ch>:<high|low>:<less|greater>:<dur>`: optional glitch/timeout trigger.
+- `--analog <ch,ch,…>`: inputs to also record as analog, on devices that stream both, such as the Saleae Logic Pro 16.
+- `--analog-rate <rate>`: analog sample rate, e.g. `6.25M`. It can't be above `--rate`.
 - `--firmware-dir <dir>`: extra search folder for FX2/Saleae firmware (also honors `EDGEWISE_FIRMWARE_DIR` and standard OS Edgewise/sigrok firmware paths).
 - Exits non-zero on USB stalls, timeouts, or captures delivering fewer than the requested number of samples.
 

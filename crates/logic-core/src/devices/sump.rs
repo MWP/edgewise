@@ -313,6 +313,7 @@ impl SumpIdentity {
             serial_number: usb.and_then(|u| u.serial_number.clone()),
             paired: paired.then_some(true),
             scope: None,
+            analog: None,
         }
     }
 }

@@ -3410,6 +3410,7 @@ pub fn auto_detect_with_names(snap: &Snapshot, names: &[String]) -> AutoDetectRe
 pub fn glitch_filter(snap: &Snapshot, min_samples: u64) -> Capture {
     let cap = Capture::new(snap.meta.samplerate, snap.meta.channels);
     cap.set_trigger(snap.meta.trigger);
+    cap.share_analog(&snap.analog);
     if snap.len == 0 {
         return cap;
     }
@@ -3935,6 +3936,17 @@ mod tests {
         let uarts: Vec<_> = res.protocols.iter().filter(|p| p.kind == "uart").collect();
         assert_eq!(uarts.len(), 2, "expected 2 UARTs, got {:?}", res.protocols);
         assert!(res.protocols.iter().all(|p| p.kind != "spi"), "{:?}", res.protocols);
+    }
+
+    #[test]
+    fn glitch_filter_keeps_analog_channels() {
+        let cap = Capture::new(1_000_000, 8);
+        cap.append(&[0, 0, 1, 0, 0, 0, 0, 0]);
+        cap.set_analog_channels(vec!["A0".into()], "V");
+        cap.set_analog_timing(crate::analog::AnalogTiming { step: 4.0, offset: 0.0 });
+        cap.append_analog(0, &[1.5, 2.5]);
+        let s = glitch_filter(&cap.snapshot(), 4).snapshot();
+        assert_eq!((s.get(2), s.analog.value_at(0, 5)), (0, Some(2.5)));
     }
 
     #[test]

@@ -1,5 +1,6 @@
 import { create } from 'zustand'
 import { MARKER_COLORS } from './markers'
+import { DEFAULT_ANALOG } from './analog'
 import { DEFAULT_SCOPE } from './scope'
 import {
   getActiveResolvedTheme,
@@ -11,6 +12,7 @@ import {
   type ThemeMode
 } from './theme'
 import type {
+  AnalogSettings,
   ScopeSettings,
   AnalogChannel,
   AutoDetectResult,
@@ -207,6 +209,8 @@ export interface State {
   voltageThreshold: number
   /** Front end and analog trigger, used on oscilloscopes. */
   scope: ScopeSettings
+  /** Inputs to also record as analog, on devices that stream both. */
+  analog: AnalogSettings
   /** Capture again and again until stopped, on oscilloscopes. */
   repeat: boolean
   /** Optional pulse-width / glitch trigger condition. */
@@ -272,6 +276,7 @@ export const useStore = create<State>(() => ({
   pretriggerTime: 0.1,
   voltageThreshold: 1.5,
   scope: DEFAULT_SCOPE,
+  analog: DEFAULT_ANALOG,
   repeat: false,
   pulseTrigger: null,
   status: {

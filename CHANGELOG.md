@@ -2,7 +2,10 @@
 
 ## Unreleased
 
-- **Saleae Logic Pro 16**: Native driver for its 16 digital inputs, up to 125 MS/s on all of them and 500 MS/s on four over USB 3, with a threshold setting for 1.2, 1.8 and 3.3 V logic. Lost samples are detected and reported. Firmware is imported from your own copy of Saleae Logic 2 after you agree. Analog inputs, and board revisions other than 10, are not supported yet.
+- **Saleae Logic Pro 16**: Native driver for its 16 inputs. Digital runs at up to 125 MS/s on all of them and 500 MS/s on four over USB 3, with a threshold setting for 1.2, 1.8 and 3.3 V logic. Any inputs can also be recorded as analog, at their own rate of up to 50 MS/s, with voltages corrected by Logic 2's calibration for your device. Lost samples are detected and reported. Firmware is imported from your own copy of Saleae Logic 2 after you agree. Board revisions other than 10 are not supported yet.
+- **Separate analog sample rate**: Analog tracks can have a lower sample rate than digital ones, on screen, in triggered captures and in `.sr` files. PulseView can open those files but shows such analog tracks on the wrong time scale.
+- **Triggers on channels that aren't recorded**: On the Logic Pro 16, starting a capture whose trigger uses a channel left out at the chosen rates now says so instead of waiting forever.
+- **Glitch filter**: Turning it on no longer removes analog tracks.
 - **Link Instruments MSO-9212**: Native driver for this mixed-signal oscilloscope (CH1, CH2, D0–D11), with range, coupling and probe settings and hardware triggers on the analog and logic inputs. Repeated captures keep the screen updating until you press Stop, and take new settings as they run. Durations longer than its memory are not offered. The user supplies its FPGA image, `mso9212.bit`.
 
 ## v1.0.0-beta.11 — Native OLS/SUMP Serial Driver & Smooth Serial Device Discovery

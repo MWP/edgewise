@@ -85,6 +85,7 @@ import {
   runAutoDetect,
   sameFx2Model,
   selectDevice,
+  toggleAnalogChannel,
   setContractScope,
   setDecoderPlacement,
   setGlitchFilter,
@@ -1074,6 +1075,35 @@ describe('SLogic16U3 voltage threshold', () => {
     selectDevice(demo.id)
     await startCapture()
     expect(vi.mocked(engine.start).mock.calls[1][0].voltageThreshold).toBeUndefined()
+  })
+})
+
+describe('analog next to digital', () => {
+  it('sends the chosen inputs to engine.start only for devices that support them', async () => {
+    const pro16: DeviceInfo = {
+      ...demo,
+      id: 'saleae:21a9:1006:0',
+      analog: { channels: ['A0', 'A1'], samplerates: [3_125_000], defaultSamplerate: 3_125_000, digital: [] }
+    }
+    vi.mocked(engine.start).mockReset()
+    vi.mocked(engine.status).mockResolvedValue(status())
+    vi.mocked(engine.listDevices).mockResolvedValueOnce([pro16, demo])
+    await refreshDevices()
+    selectDevice(pro16.id)
+    toggleAnalogChannel(1)
+    toggleAnalogChannel(0)
+    await startCapture()
+    selectDevice(demo.id)
+    await startCapture()
+    selectDevice(pro16.id)
+    toggleAnalogChannel(0)
+    toggleAnalogChannel(1)
+    await startCapture()
+    expect(vi.mocked(engine.start).mock.calls.map((c) => c[0].analog)).toEqual([
+      { channels: [0, 1], samplerate: 3_125_000 },
+      undefined,
+      undefined
+    ])
   })
 })
 

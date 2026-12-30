@@ -6,6 +6,7 @@
 //! The ring is kept as capture chunks, summaries and all, so when the trigger
 //! fires they are handed to the capture as they are, without copying.
 
+use crate::analog::AnalogTiming;
 use crate::capture::{append_chunks, channel_mask, read_sample, Capture, Chunk};
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
@@ -146,6 +147,22 @@ pub fn pretrigger_samples(time: f64, samplerate: u64, unit: usize) -> (u64, bool
     (want.min(cap), want > cap)
 }
 
+/// Analog samples of one channel that aren't in the capture yet. `base` counts the
+/// samples that came before them.
+#[derive(Default)]
+struct AnalogQueue {
+    samples: VecDeque<f32>,
+    base: u64,
+}
+
+impl AnalogQueue {
+    fn drop_before(&mut self, index: u64) {
+        let n = index.saturating_sub(self.base).min(self.samples.len() as u64);
+        self.samples.drain(..n as usize);
+        self.base += n;
+    }
+}
+
 pub struct Feeder {
     capture: Arc<Capture>,
     unit: usize,
@@ -158,9 +175,13 @@ pub struct Feeder {
     /// fewer than `pre_samples` plus one chunk.
     ring: Vec<Arc<Chunk>>,
     ring_len: usize,
-    analog_rings: Vec<VecDeque<f32>>,
-    analog_pending: Vec<Vec<f32>>,
-    analog_written: Vec<u64>,
+    analog: Vec<AnalogQueue>,
+    /// Where analog samples lie, counting digital samples since the device started.
+    timing: AnalogTiming,
+    /// Digital samples pushed before the current block.
+    seen: u64,
+    /// `seen` count at the capture's first sample, once known.
+    origin: Option<u64>,
     prev: Option<u64>,
     trigger_at: Option<u64>,
 }
@@ -182,6 +203,7 @@ impl Feeder {
         pre_unlimited: u64,
     ) -> Feeder {
         let rate = capture.snapshot().meta.samplerate;
+        let timing = capture.analog_timing();
         let masks = (!terms.is_empty()).then(|| Masks::from(terms));
         let pulse = pulse.map(|p| PulseState::new(p, rate));
         let pre_samples = if limit == 0 { pre_unlimited } else { (limit as f64 * pre.clamp(0.0, 0.99)) as u64 };
@@ -195,73 +217,52 @@ impl Feeder {
             pre_samples: pre_samples as usize,
             ring: Vec::new(),
             ring_len: 0,
-            analog_rings: Vec::new(),
-            analog_pending: Vec::new(),
-            analog_written: Vec::new(),
+            analog: Vec::new(),
+            timing,
+            seen: 0,
+            origin: None,
             prev: None,
             trigger_at: None,
         }
     }
 
-    /// Stage synchronized analog samples for the upcoming `push()` call so analog
-    /// shares the exact same pre-trigger ring and `sample_limit` as digital samples.
+    /// Stage analog samples before the `push()` of the digital samples covering the same
+    /// time. Both are cut at the same moments, whatever their sample rates.
     pub fn stage_analog(&mut self, channel: usize, samples: &[f32]) {
-        if samples.is_empty() {
-            return;
+        if self.analog.len() <= channel {
+            self.analog.resize_with(channel + 1, AnalogQueue::default);
         }
-        if self.analog_pending.len() <= channel {
-            self.analog_rings.resize_with(channel + 1, VecDeque::new);
-            self.analog_pending.resize_with(channel + 1, Vec::new);
-            self.analog_written.resize(channel + 1, 0);
-        }
-        self.analog_pending[channel].extend_from_slice(samples);
+        self.analog[channel].samples.extend(samples);
     }
 
-    fn flush_analog_direct(&mut self, digital_written_after: u64) {
-        for ch in 0..self.analog_pending.len() {
-            let pending = &mut self.analog_pending[ch];
-            if pending.is_empty() {
-                continue;
-            }
-            let room = digital_written_after.saturating_sub(self.analog_written[ch]) as usize;
-            let take = pending.len().min(room);
-            if take > 0 {
-                self.capture.append_analog(ch, &pending[..take]);
-                self.analog_written[ch] += take as u64;
-            }
-            pending.clear();
+    /// Fix the moment the capture starts, as a count of digital samples since the device
+    /// started, and place the analog samples kept on the capture's own timeline.
+    fn start_analog(&mut self, origin: u64) {
+        self.origin = Some(origin);
+        let first = self.timing.first_at(origin);
+        let offset = self.timing.offset + first as f64 * self.timing.step - origin as f64;
+        self.capture.set_analog_timing(AnalogTiming { offset, ..self.timing });
+        for q in &mut self.analog {
+            q.drop_before(first);
         }
     }
 
-    fn flush_analog_triggered(&mut self, trigger_in_block: usize, digital_written_after: u64) {
-        for ch in 0..self.analog_pending.len() {
-            let skip_samples = (self.analog_rings[ch].len() + trigger_in_block).saturating_sub(self.pre_samples);
-            let mut combined: Vec<f32> = self.analog_rings[ch].drain(..).collect();
-            combined.extend(self.analog_pending[ch].drain(..));
-            let skip = skip_samples.min(combined.len());
-            let slice = &combined[skip..];
-            let room = digital_written_after.saturating_sub(self.analog_written[ch]) as usize;
-            let take = slice.len().min(room);
-            if take > 0 {
-                self.capture.append_analog(ch, &slice[..take]);
-                self.analog_written[ch] += take as u64;
+    /// Store the analog samples that lie within the digital samples written so far.
+    /// Later ones wait for the next block.
+    fn write_analog(&mut self) {
+        let Some(origin) = self.origin else { return };
+        let (first, end) = (self.timing.first_at(origin), self.timing.first_at(origin + self.written));
+        for (ch, q) in self.analog.iter_mut().enumerate() {
+            q.drop_before(first);
+            let n = end.saturating_sub(q.base).min(q.samples.len() as u64) as usize;
+            let (a, b) = q.samples.as_slices();
+            let split = n.min(a.len());
+            for part in [&a[..split], &b[..n - split]] {
+                if !part.is_empty() {
+                    self.capture.append_analog(ch, part);
+                }
             }
-        }
-    }
-
-    fn push_analog_ring(&mut self, max_digital_n: usize) {
-        let pre_samples = self.pre_samples;
-        for ch in 0..self.analog_pending.len() {
-            let pending = &mut self.analog_pending[ch];
-            if pending.is_empty() {
-                continue;
-            }
-            let take = pending.len().min(max_digital_n);
-            let ring = &mut self.analog_rings[ch];
-            ring.extend(pending.drain(..take));
-            pending.clear();
-            let excess = ring.len().saturating_sub(pre_samples);
-            ring.drain(..excess);
+            q.drop_before(q.base + n as u64);
         }
     }
 
@@ -302,8 +303,11 @@ impl Feeder {
     /// Returns false once the capture is complete.
     pub fn push(&mut self, data: &[u8]) -> bool {
         if !self.armed() {
+            if self.origin.is_none() {
+                self.start_analog(0);
+            }
             let more = self.write(data);
-            self.flush_analog_direct(self.written);
+            self.write_analog();
             return more;
         }
         let n = data.len() / self.unit;
@@ -336,12 +340,17 @@ impl Feeder {
                 // pre_samples is below the limit, so there is room for the rest.
                 self.written = at as u64;
                 let more = self.write(&data[cut..]);
-                self.flush_analog_triggered(i, self.written);
+                self.start_analog(self.seen + i as u64 - at as u64);
+                self.write_analog();
                 return more;
             }
         }
         self.buffer(&data[..n * self.unit]);
-        self.push_analog_ring(n);
+        self.seen += n as u64;
+        let first = self.timing.first_at(self.seen.saturating_sub(self.pre_samples as u64));
+        for q in &mut self.analog {
+            q.drop_before(first);
+        }
         true
     }
 
@@ -354,6 +363,46 @@ impl Feeder {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn slower_analog_is_cut_at_the_same_moments() {
+        // The analog value is the time it was taken at, in digital samples.
+        for step in [8.0, 1.6, 640.0] {
+            let total = 20_000usize;
+            let ana: Vec<f32> = (0..(total as f64 / step) as usize).map(|i| (i as f64 * step) as f32).collect();
+            for (trigger, block) in [(None, 1000usize), (Some(9001usize), 1000), (Some(9001), 37), (Some(3), 1000)] {
+                let cap = Arc::new(Capture::new(1000, 8));
+                cap.set_analog_channels(vec!["A0".into(), "A1".into()], "V");
+                cap.set_analog_timing(AnalogTiming { step, offset: 0.0 });
+                let terms: Vec<_> = trigger.iter().map(|_| TriggerTerm { channel: 0, condition: Condition::Rising }).collect();
+                let mut f = Feeder::new(cap.clone(), 1, 5000, &terms, 0.25, 0);
+                let mut sent = 0;
+                for start in (0..total).step_by(block) {
+                    let end = (start + block).min(total);
+                    let upto = ((end as f64 / step).ceil() as usize).min(ana.len());
+                    f.stage_analog(0, &ana[sent..upto]);
+                    f.stage_analog(1, &ana[sent..upto]);
+                    sent = upto;
+                    let dig: Vec<u8> = (start..end).map(|i| trigger.is_some_and(|t| i >= t) as u8).collect();
+                    if !f.push(&dig) {
+                        break;
+                    }
+                }
+                let s = cap.snapshot();
+                assert_eq!(s.len, 5000);
+                let origin = trigger.map_or(0, |t| t - s.meta.trigger.unwrap() as usize) as f64;
+                let t = s.analog.timing();
+                assert!((0.0..step).contains(&t.offset), "{t:?}");
+                for ch in 0..2 {
+                    let vals = s.analog.samples(ch, 0, u64::MAX);
+                    assert_eq!(vals.len() as u64, t.first_at(5000), "step {step}, {trigger:?}, {block}");
+                    for (i, v) in vals.iter().enumerate() {
+                        assert!((*v as f64 - (origin + t.offset + i as f64 * step)).abs() < 0.01, "step {step} sample {i}: {v}");
+                    }
+                }
+            }
+        }
+    }
 
     #[test]
     fn mixed_signal_analog_stays_synced_on_triggered_and_fixed_captures() {

@@ -185,6 +185,7 @@ impl GusmanbIdentity {
             serial_number: None,
             paired: None,
             scope: None,
+            analog: None,
         }
     }
 }

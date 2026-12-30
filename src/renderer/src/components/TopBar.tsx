@@ -43,6 +43,7 @@ import {
   setCaptureSamplerate,
   setGlitchFilter,
   setAnalogTrigger,
+  toggleAnalogChannel,
   setPulseTrigger,
   setSamplerate,
   setScopeChannel,
@@ -55,7 +56,8 @@ import { COUPLINGS, DEFAULT_SCOPE_CHANNEL, DEFAULT_TRIGGER_LEVEL, PROBES, durati
 import { pairedSerialKey } from '../settings'
 import { set, setTheme, useStore } from '../store'
 import type { ThemeMode } from '../theme'
-import type { AnalogTrigger, Coupling, PulseTrigger, ScopeSpec, VoltageThresholdSpec } from '../types'
+import { digitalChannels, fmtChannels } from '../analog'
+import type { AnalogSpec, AnalogTrigger, Coupling, DeviceInfo, PulseTrigger, ScopeSpec, VoltageThresholdSpec } from '../types'
 import { SerialConnectPopover } from './SerialConnectPopover'
 
 export const CONNECT_SERIAL_OPTION_VALUE = '__edgewise_connect_serial__'
@@ -186,7 +188,7 @@ export function TopBar() {
   }
 
   return (
-    <header className={`topbar ${bridge.platform === 'darwin' ? 'mac' : ''} ${dev?.scope ? 'compact' : ''}`}>
+    <header className={`topbar ${bridge.platform === 'darwin' ? 'mac' : ''} ${dev?.scope || dev?.analog ? 'compact' : ''}`}>
       <div className="brand">
         <Logo busy={busy} />
         <span>Edgewise</span>
@@ -287,6 +289,7 @@ export function TopBar() {
         )}
 
         {dev?.scope && <ScopeChip spec={dev.scope} locked={locked} />}
+        {dev?.analog && <AnalogChip dev={dev} spec={dev.analog} locked={locked} />}
         <TriggerChip />
         <GlitchFilterChip busy={busy} />
         {missingSamplerate && status.samples > 0 && <SamplerateOverrideChip busy={busy} />}
@@ -751,6 +754,77 @@ function GlitchFilterChip({ busy }: { busy: boolean }) {
 }
 
 const COUPLING_LABEL: Record<Coupling, string> = { dc: 'DC', ac: 'AC', gnd: 'GND' }
+
+/** Which inputs of a logic analyzer to also record as analog, and how fast. */
+function AnalogChip({ dev, spec, locked }: { dev: DeviceInfo; spec: AnalogSpec; locked: boolean }) {
+  const analog = useStore((s) => s.analog)
+  const samplerate = useStore((s) => s.samplerate)
+  const [open, setOpen] = useState(false)
+  const ref = useRef<HTMLDivElement>(null)
+
+  useEffect(() => {
+    if (!open) return
+    const close = (e: MouseEvent) => !ref.current?.contains(e.target as Node) && setOpen(false)
+    window.addEventListener('mousedown', close)
+    return () => window.removeEventListener('mousedown', close)
+  }, [open])
+
+  const on = analog.channels.length > 0
+  const inputs = `A${fmtChannels(analog.channels)}`
+  const digital = digitalChannels(dev, samplerate, analog)
+  const effect =
+    digital === null
+      ? 'Pick inputs to record as analog too.'
+      : digital === 0
+        ? analog.samplerate > samplerate
+          ? `Can't record: the analog rate is above the digital rate (${fmtRate(samplerate)}).`
+          : `Can't record this many analog channels at these rates. Use fewer, or lower a rate.`
+        : `Digital at ${fmtRate(samplerate)}: ${digital === 1 ? 'D0 only' : digital === dev.channels ? `all ${digital} channels` : `D0–D${digital - 1} only`}`
+  return (
+    <div className="field analog" ref={ref}>
+      <span className="field-label">Analog</span>
+      <button
+        className={`chip ${digital === 0 ? 'invalid' : ''}`}
+        data-testid="analog-chip"
+        onClick={() => setOpen(!open)}
+        disabled={locked}
+        title={effect}
+      >
+        {on ? `${inputs.length > 12 ? `${analog.channels.length} inputs` : inputs} · ${fmtRate(analog.samplerate)}` : 'Off'}
+      </button>
+      {open && (
+        <div className="popover">
+          <div className="popover-title">Also record as analog</div>
+          <div className="analog-grid">
+            {spec.channels.map((name, i) => (
+              <label key={name}>
+                <input type="checkbox" checked={analog.channels.includes(i)} onChange={() => toggleAnalogChannel(i)} />
+                {name}
+              </label>
+            ))}
+          </div>
+          <label className="analog-rate">
+            Analog rate
+            <select
+              aria-label="Analog sample rate"
+              value={analog.samplerate}
+              onChange={(e) => set({ analog: { ...analog, samplerate: Number(e.target.value) } })}
+            >
+              {spec.samplerates.map((r) => (
+                <option key={r} value={r}>
+                  {fmtRate(r)}
+                </option>
+              ))}
+            </select>
+          </label>
+          <div className={`analog-effect ${digital === 0 ? 'invalid' : ''}`} data-testid="analog-effect">
+            {effect}
+          </div>
+        </div>
+      )}
+    </div>
+  )
+}
 
 /** Range, coupling and probe of an oscilloscope's analog channels. */
 function ScopeChip({ spec, locked }: { spec: ScopeSpec; locked: boolean }) {

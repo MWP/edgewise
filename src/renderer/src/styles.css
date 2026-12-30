@@ -324,24 +324,33 @@ select {
   min-width: 120px;
 }
 
-/* An oscilloscope has more settings than fit side by side at full width. */
+/* Devices with analog inputs have more settings than fit side by side at full width. */
 .topbar.compact {
   gap: 10px;
 }
 
 .topbar.compact .controls {
   min-width: 0;
+  flex-shrink: 1;
   gap: 8px;
 }
 
+.topbar.compact .field-group,
+.topbar.compact .field-group > .field,
 .topbar.compact .controls > label {
   flex: 0 1 auto;
   min-width: 0;
 }
 
+.topbar.compact .field-group select,
 .topbar.compact .controls > label select {
   width: 100%;
   min-width: 56px;
+}
+
+.topbar.compact .field.analog {
+  flex: 0 1 auto;
+  min-width: 60px;
 }
 
 .topbar.compact .field-label,
@@ -1884,6 +1893,37 @@ input[type='checkbox'] {
 .scope-row.trigger-row {
   grid-template-columns: 1.6fr 1fr auto;
   margin-bottom: 12px;
+}
+
+.analog-grid {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 6px 10px;
+  margin-bottom: 10px;
+  font-size: 11.5px;
+}
+
+.analog-grid label,
+.analog-rate {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.analog-rate {
+  justify-content: space-between;
+  font-size: 11.5px;
+}
+
+.analog-effect {
+  margin-top: 8px;
+  font-size: 11.5px;
+  color: var(--muted);
+}
+
+.analog-effect.invalid,
+.chip.invalid {
+  color: var(--danger);
 }
 
 .scope-row select,
