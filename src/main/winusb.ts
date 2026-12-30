@@ -31,7 +31,8 @@ export const SUPPORTED_WINUSB_VID_PIDS = new Set<string>([
   '08a9:0015', // CWAV USBee DX
   '08a9:0009', // CWAV USBee SX
   '08a9:0005', // CWAV USBee ZX
-  '21a9:1004' // Saleae Logic 8
+  '21a9:1004', // Saleae Logic 8
+  '21a9:1006' // Saleae Logic Pro 16
 ])
 
 export interface ParsedAnalyzerId {

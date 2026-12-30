@@ -35,6 +35,7 @@ describe('Linux udev rules', () => {
     const expected = [
       ...fx2,
       `${hex(rustConst(saleae, 'VID_SALEAE'))[0]}:${hex(rustConst(saleae, 'PID_LOGIC_8'))[0]}`,
+      `${hex(rustConst(saleae, 'VID_SALEAE'))[0]}:${hex(rustConst(read(`${devices}/saleae_pro.rs`), 'PID_LOGIC_PRO_16'))[0]}`,
       `${hex(rustConst(mso, 'VID'))[0]}:${hex(rustConst(mso, 'PID'))[0]}`,
       ...['PID_COMBO8', 'PID_COMBO8_OLD', 'PID_16U3'].map((pid) => `${sipeed}:${hex(rustConst(slogic, pid))[0]}`)
     ]

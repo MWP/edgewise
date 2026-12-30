@@ -126,8 +126,23 @@ Edgewise SHALL natively detect connected Sipeed SLogic Combo 8 (`359f:3000` and 
 - **WHEN** a Sipeed SLogic16U3 is connected on USB 3.0 vs USB 2.0
 - **THEN** USB 3.0 advertises rates up to 800 MHz (default 100 MHz), while USB 2.0 caps rates to the 320 Mbit/s link budget (up to 80 MHz, default 20 MHz)
 
+### Requirement: Native Saleae Logic Pro 16 digital capture
+The system SHALL capture the 16 digital inputs of a Saleae Logic Pro 16 (21a9:1006, board revision 10) without other software, loading its USB controller firmware and FPGA bitstream from the firmware folder when needed. It SHALL import those files from Saleae Logic 2 only after the user agrees. It SHALL offer only the rates the USB link can carry, and at rates too high for all 16 channels it SHALL record the first 8, 4, 2 or 1, with the others reading low. When the device reports that samples were lost, the capture SHALL end with an error. It SHALL refuse other board revisions with a message that names the revision.
+
+#### Scenario: First capture after power-up on USB 3
+- **WHEN** the firmware is imported and the user starts a capture at 125 MS/s
+- **THEN** Edgewise loads the firmware, finds the device again on its new USB bus and records all 16 channels
+
+#### Scenario: Rate too high for the link
+- **WHEN** the device turns out to be on USB 2 and the user has chosen 500 MS/s
+- **THEN** the capture fails with a message that gives the highest rate and suggests a USB 3 port
+
+#### Scenario: Computer too slow
+- **WHEN** the device's buffer overflows during a capture
+- **THEN** the capture ends with an error that says samples were lost, and the next capture works without replugging
+
 ### Requirement: Programmable logic voltage threshold
-When a connected device advertises a programmable input voltage threshold range (such as SLogic16U3's 0.0–6.0 V in 0.1 V steps), the TopBar SHALL display a Threshold selector, persist the selected voltage across launches, and pass it to the device driver when starting captures.
+When a connected device advertises a programmable input voltage threshold range (such as SLogic16U3's 0.0–6.0 V in 0.1 V steps), the TopBar SHALL display a Threshold selector, persist the selected voltage across launches, and pass it to the device driver when starting captures. For a device with only a few fixed thresholds, the selector SHALL offer just those and use the one closest to the remembered voltage.
 
 #### Scenario: Threshold persisted across launches
 - **WHEN** a user selects 1.8 V on a SLogic16U3 and restarts Edgewise

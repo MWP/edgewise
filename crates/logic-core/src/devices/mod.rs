@@ -10,6 +10,8 @@ pub mod pico;
 #[cfg(feature = "hardware")]
 pub mod saleae;
 #[cfg(feature = "hardware")]
+pub mod saleae_pro;
+#[cfg(feature = "hardware")]
 pub mod sigrok;
 #[cfg(feature = "hardware")]
 pub mod slogic;
@@ -30,6 +32,9 @@ pub struct VoltageThresholdSpec {
     pub max: f64,
     pub step: f64,
     pub default: f64,
+    /// The only values the hardware has, when it can't set every step.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub choices: Option<&'static [f64]>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -305,6 +310,7 @@ pub(crate) fn missing_winusb_message(name: &str) -> String {
 pub fn list(fw_dirs: &[PathBuf], sigrok: &[sigrok::SigrokDevice]) -> Vec<DeviceInfo> {
     let mut v = fx2lafw::scan(fw_dirs);
     v.extend(saleae::scan(fw_dirs));
+    v.extend(saleae_pro::scan(fw_dirs));
     v.extend(slogic::scan());
     v.extend(mso9200::scan(fw_dirs));
     v.extend(pico::scan());
@@ -326,6 +332,9 @@ pub fn open(id: &str, fw_dirs: &[PathBuf], sigrok: &[sigrok::SigrokDevice]) -> R
     }
     if id.starts_with("fx2:") {
         return Ok(Box::new(fx2lafw::Fx2::new(id, fw_dirs.to_vec())?));
+    }
+    if id.starts_with(saleae_pro::ID_PREFIX) {
+        return Ok(Box::new(saleae_pro::LogicPro16::new(id, fw_dirs.to_vec())?));
     }
     if id.starts_with("saleae:") {
         return Ok(Box::new(saleae::Saleae::new(id, fw_dirs.to_vec())?));

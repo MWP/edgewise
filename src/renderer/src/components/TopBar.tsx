@@ -55,7 +55,7 @@ import { COUPLINGS, DEFAULT_SCOPE_CHANNEL, DEFAULT_TRIGGER_LEVEL, PROBES, durati
 import { pairedSerialKey } from '../settings'
 import { set, setTheme, useStore } from '../store'
 import type { ThemeMode } from '../theme'
-import type { AnalogTrigger, Coupling, PulseTrigger, ScopeSpec } from '../types'
+import type { AnalogTrigger, Coupling, PulseTrigger, ScopeSpec, VoltageThresholdSpec } from '../types'
 import { SerialConnectPopover } from './SerialConnectPopover'
 
 export const CONNECT_SERIAL_OPTION_VALUE = '__edgewise_connect_serial__'
@@ -71,7 +71,8 @@ const THRESHOLD_PRESET_LABELS: Record<string, string> = {
   '2.5': '2.5 V (5V)'
 }
 
-function thresholdOptions(min: number, max: number, step: number): number[] {
+function thresholdOptions({ min, max, step, choices }: VoltageThresholdSpec): number[] {
+  if (choices?.length) return choices
   const s = step > 0 ? step : 0.1
   const count = Math.round((max - min) / s)
   const out: number[] = []
@@ -273,7 +274,7 @@ export function TopBar() {
               onChange={(e) => set({ voltageThreshold: Number(e.target.value) })}
               disabled={locked}
             >
-              {thresholdOptions(dev.voltageThreshold.min, dev.voltageThreshold.max, dev.voltageThreshold.step).map((v) => {
+              {thresholdOptions(dev.voltageThreshold).map((v) => {
                 const key = v.toFixed(1)
                 return (
                   <option key={key} value={key}>

@@ -32,7 +32,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-const VID_SALEAE: u16 = 0x21a9;
+pub(super) const VID_SALEAE: u16 = 0x21a9;
 const PID_LOGIC_8: u16 = 0x1004;
 
 const EP_CMD_OUT: u8 = 0x01;
@@ -65,8 +65,8 @@ const FPGA_CHUNK_MAX: usize = 62;
 const INITIAL_SEED: u32 = 0x354b_248e;
 
 // Lattice ECP5 bitstreams end with ISC_DISABLE (0x5e000000) + 0xffffffff.
-const LATTICE_MAGIC: &[u8] = b"\xff\x00Lattice Semiconductor Corporation Bitstream\x00";
-const LATTICE_TAIL: &[u8] = &[
+pub(super) const LATTICE_MAGIC: &[u8] = b"\xff\x00Lattice Semiconductor Corporation Bitstream\x00";
+pub(super) const LATTICE_TAIL: &[u8] = &[
     0xc2, 0x80, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x88, 0x88, 0x5e, 0x00, 0x00, 0x00, 0xff, 0xff, 0xff, 0xff,
 ];
 
@@ -150,11 +150,11 @@ fn bitstream_spec(major_rev: u8) -> Result<BitstreamSpec, String> {
 }
 
 #[cfg(not(windows))]
-fn control_handle(dev: &nusb::Device) -> Result<nusb::Device, nusb::Error> {
+pub(super) fn control_handle(dev: &nusb::Device) -> Result<nusb::Device, nusb::Error> {
     Ok(dev.clone())
 }
 #[cfg(windows)]
-fn control_handle(dev: &nusb::Device) -> Result<nusb::Interface, nusb::Error> {
+pub(super) fn control_handle(dev: &nusb::Device) -> Result<nusb::Interface, nusb::Error> {
     dev.claim_interface(0).wait()
 }
 
@@ -706,16 +706,16 @@ fn resolve_explicit_source(path: &Path) -> Result<SaleaeSource, String> {
     Ok(SaleaeSource::Library(path.to_path_buf()))
 }
 
-fn find_cached_file(fw_dirs: &[PathBuf], name: &str) -> Option<PathBuf> {
+pub(super) fn find_cached_file(fw_dirs: &[PathBuf], name: &str) -> Option<PathBuf> {
     fw_dirs.iter().map(|d| d.join(name)).find(|p| p.is_file())
 }
 
-fn write_cache(dir: &std::path::Path, name: &str, data: &[u8]) -> Result<(), String> {
+pub(super) fn write_cache(dir: &std::path::Path, name: &str, data: &[u8]) -> Result<(), String> {
     let path = dir.join(name);
     std::fs::write(&path, data).map_err(|e| format!("Writing {}: {e}", path.display()))
 }
 
-fn find_subslice(haystack: &[u8], needle: &[u8], start: usize) -> Option<usize> {
+pub(super) fn find_subslice(haystack: &[u8], needle: &[u8], start: usize) -> Option<usize> {
     if needle.is_empty() || start + needle.len() > haystack.len() {
         return None;
     }
@@ -857,6 +857,18 @@ fn firmware_imported(fw_dirs: &[PathBuf]) -> bool {
             .any(|spec| find_cached_file(fw_dirs, spec.cache_name).is_some())
 }
 
+/// Reads the library that holds Saleae's firmware from the given Logic 2, or from an
+/// installed one. Returns its name for messages, and its contents.
+pub(super) fn read_logic2_library(fw_dirs: &[PathBuf], source_path: Option<&Path>) -> Result<(String, Vec<u8>), String> {
+    let source = match source_path {
+        Some(p) => resolve_explicit_source(p)?,
+        None => find_saleae_source(fw_dirs).ok_or(
+            "Saleae Logic 2 wasn't found in the standard install location. Install it from saleae.com, or select your Saleae Logic 2 AppImage or libgraph_server_shared library.",
+        )?,
+    };
+    read_saleae_source_blob(&source)
+}
+
 /// Copies the Logic 8 FX2 firmware and every FPGA bitstream it can find out of
 /// an installed Saleae Logic 2 into the first firmware folder, and returns how
 /// many files it wrote. Those files are Saleae's, so call this only after the
@@ -869,13 +881,7 @@ pub fn import_from_logic2(fw_dirs: &[PathBuf]) -> Result<usize, String> {
 /// (an `.AppImage`, install directory, or `libgraph_server_shared.*` library).
 pub fn import_from_logic2_path(fw_dirs: &[PathBuf], source_path: Option<&Path>) -> Result<usize, String> {
     let dir = fw_dirs.first().ok_or("No firmware folder to import into")?;
-    let source = match source_path {
-        Some(p) => resolve_explicit_source(p)?,
-        None => find_saleae_source(fw_dirs).ok_or(
-            "Saleae Logic 2 wasn't found in the standard install location. Install it from saleae.com, or select your Saleae Logic 2 AppImage or libgraph_server_shared library.",
-        )?,
-    };
-    let (label, blob) = read_saleae_source_blob(&source)?;
+    let (label, blob) = read_logic2_library(fw_dirs, source_path)?;
     let hex = extract_fx2_hex_from_library(&blob)
         .ok_or_else(|| format!("Could not locate Logic 8 FX2 firmware inside {label}"))?;
     std::fs::create_dir_all(dir).map_err(|e| format!("Creating {}: {e}", dir.display()))?;
@@ -1381,7 +1387,7 @@ impl Saleae {
     }
 }
 
-fn format_open_error(ctx: &str, err: nusb::Error) -> String {
+pub(super) fn format_open_error(ctx: &str, err: nusb::Error) -> String {
     let s = err.to_string();
     let low = s.to_ascii_lowercase();
     if matches!(err.kind(), nusb::ErrorKind::Busy | nusb::ErrorKind::PermissionDenied)

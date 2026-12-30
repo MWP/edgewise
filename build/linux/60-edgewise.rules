@@ -20,8 +20,9 @@ ATTR{idVendor}=="08a9", ATTR{idProduct}=="0014", TAG+="uaccess"
 ATTR{idVendor}=="08a9", ATTR{idProduct}=="0015", TAG+="uaccess"
 ATTR{idVendor}=="08a9", ATTR{idProduct}=="0009", TAG+="uaccess"
 ATTR{idVendor}=="08a9", ATTR{idProduct}=="0005", TAG+="uaccess"
-# Saleae Logic 8
+# Saleae Logic 8 and Logic Pro 16
 ATTR{idVendor}=="21a9", ATTR{idProduct}=="1004", TAG+="uaccess"
+ATTR{idVendor}=="21a9", ATTR{idProduct}=="1006", TAG+="uaccess"
 # Sipeed SLogic Combo 8 (current and legacy firmware) and SLogic16U3
 ATTR{idVendor}=="359f", ATTR{idProduct}=="3000", TAG+="uaccess"
 ATTR{idVendor}=="359f", ATTR{idProduct}=="0300", TAG+="uaccess"

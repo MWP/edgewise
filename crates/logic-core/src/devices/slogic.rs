@@ -62,6 +62,7 @@ pub const THRESHOLD_16U3: VoltageThresholdSpec = VoltageThresholdSpec {
     max: 6.0,
     step: 0.1,
     default: DEFAULT_THRESHOLD_V,
+    choices: None,
 };
 
 const RATES_COMBO8: &[u64] = &[
@@ -684,7 +685,7 @@ impl SampleUnpacker {
 
 // ---- Decoupled Bulk IN Streaming ----
 
-trait BulkInStream: Send {
+pub(super) trait BulkInStream: Send {
     fn submit(&mut self, buf: Buffer);
     fn pending(&self) -> usize;
     fn wait_next_complete(&mut self, timeout: Duration) -> Option<Completion>;
@@ -740,13 +741,25 @@ fn wait_next_or_stop<S: BulkInStream>(
     }
 }
 
+/// Turns raw USB data into Edgewise samples, keeping what is split across transfers.
+pub(super) trait Unpack {
+    fn push<'a>(&'a mut self, input: &'a [u8]) -> &'a [u8];
+}
+
+impl Unpack for SampleUnpacker {
+    fn push<'a>(&'a mut self, input: &'a [u8]) -> &'a [u8] {
+        SampleUnpacker::push(self, input)
+    }
+}
+
+/// Reads `stream`'s queued transfers on a thread of their own and passes the unpacked
+/// samples to `sink` until it returns false or `stop` is set.
 #[allow(clippy::too_many_arguments)]
-fn stream_bulk_in<S: BulkInStream>(
+pub(super) fn stream_bulk_in<S: BulkInStream>(
     mut stream: S,
     size: usize,
     active_channels: usize,
-    out_unitsize: usize,
-    first_drop_bytes: usize,
+    unpacker: &mut impl Unpack,
     stall: Duration,
     channel_cap: usize,
     sink: &mut dyn FnMut(&[u8]) -> bool,
@@ -762,7 +775,7 @@ fn stream_bulk_in<S: BulkInStream>(
     std::thread::scope(|scope| {
         let reader_stop_ref = &reader_stop;
         let reader = std::thread::Builder::new()
-            .name("slogic-usb-reader".into())
+            .name("usb-reader".into())
             .spawn_scoped(scope, move || -> Result<(), String> {
                 let mut received_bytes = 0u64;
                 let mut error: Option<String> = None;
@@ -827,9 +840,8 @@ fn stream_bulk_in<S: BulkInStream>(
                 }
                 result
             })
-            .map_err(|e| format!("Spawning SLogic USB reader thread: {e}"))?;
+            .map_err(|e| format!("Spawning USB reader thread: {e}"))?;
 
-        let mut unpacker = SampleUnpacker::new(active_channels, out_unitsize, first_drop_bytes);
         let mut sink_done = false;
         while let Ok(mut buf) = data_rx.recv() {
             if stop.load(Ordering::Relaxed) {
@@ -847,7 +859,7 @@ fn stream_bulk_in<S: BulkInStream>(
         reader_stop.store(true, Ordering::Relaxed);
         drop(data_rx);
         drop(recycle_tx);
-        let reader_res = reader.join().unwrap_or(Err("SLogic USB reader thread panicked".into()));
+        let reader_res = reader.join().unwrap_or(Err("USB reader thread panicked".into()));
         if sink_done || stop.load(Ordering::Relaxed) {
             Ok(())
         } else {
@@ -1007,8 +1019,7 @@ impl Driver for SLogic {
             ep,
             size,
             active_channels,
-            out_unitsize,
-            self.model.first_drop_bytes,
+            &mut SampleUnpacker::new(active_channels, out_unitsize, self.model.first_drop_bytes),
             stall,
             INGEST_CHANNEL_CAPACITY,
             sink,
@@ -1375,8 +1386,7 @@ mod tests {
             mock,
             64,
             16,
-            2,
-            4, // SLogic16U3 drops first 4 bytes
+            &mut SampleUnpacker::new(16, 2, 4), // SLogic16U3 drops first 4 bytes
             Duration::from_millis(200),
             4,
             &mut sink,
@@ -1418,8 +1428,7 @@ mod tests {
             stall_mock,
             64,
             16,
-            2,
-            4,
+            &mut SampleUnpacker::new(16, 2, 4),
             Duration::from_millis(60),
             4,
             &mut sink,

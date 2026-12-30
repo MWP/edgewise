@@ -21,7 +21,7 @@ pub struct SupportedDevice {
 }
 
 /// Hardcoded allow-list of every USB analyzer VID:PID supported natively by
-/// Edgewise (`fx2lafw` and `saleae`). Any device outside this table is
+/// Edgewise (`fx2lafw`, `saleae` and `saleae_pro`). Any device outside this table is
 /// unconditionally rejected so unknown or non-analyzer devices are never touched.
 pub const SUPPORTED_DEVICES: &[SupportedDevice] = &[
     SupportedDevice { vid: 0x0925, pid: 0x3881, name: "Saleae Logic (FX2 clone)", inf_stem: "edgewise_fx2_0925_3881" },
@@ -33,6 +33,7 @@ pub const SUPPORTED_DEVICES: &[SupportedDevice] = &[
     SupportedDevice { vid: 0x08a9, pid: 0x0009, name: "CWAV USBee SX", inf_stem: "edgewise_fx2_08a9_0009" },
     SupportedDevice { vid: 0x08a9, pid: 0x0005, name: "CWAV USBee ZX", inf_stem: "edgewise_fx2_08a9_0005" },
     SupportedDevice { vid: 0x21a9, pid: 0x1004, name: "Saleae Logic 8", inf_stem: "edgewise_saleae_21a9_1004" },
+    SupportedDevice { vid: 0x21a9, pid: 0x1006, name: "Saleae Logic Pro 16", inf_stem: "edgewise_saleae_21a9_1006" },
 ];
 
 pub fn find_supported(vid: u16, pid: u16) -> Option<&'static SupportedDevice> {
@@ -721,6 +722,9 @@ mod tests {
         assert!(saleae.contains("const VID_SALEAE: u16 = 0x21a9;"));
         assert!(saleae.contains("const PID_LOGIC_8: u16 = 0x1004;"));
         expected.push((0x21a9, 0x1004));
+        let pro = std::fs::read_to_string(root.join("saleae_pro.rs")).expect("read saleae_pro.rs");
+        assert!(pro.contains("const PID_LOGIC_PRO_16: u16 = 0x1006;"));
+        expected.push((0x21a9, 0x1006));
 
         assert_eq!(expected.len(), SUPPORTED_DEVICES.len());
         for (vid, pid) in expected {
@@ -802,7 +806,7 @@ mod tests {
         assert_eq!(backend.installed.borrow().len(), 1);
         assert_eq!(backend.installed.borrow()[0].0, 0x21a9);
 
-        // With prestage: also pre-stages the 7 unplugged supported analyzer VID:PIDs.
+        // With prestage: also pre-stages the unplugged supported analyzer VID:PIDs.
         backend.installed.borrow_mut().clear();
         let r2 = install_all_supported(&backend, true);
         assert_eq!(r2.status, InstallStatus::Installed);
@@ -815,7 +819,7 @@ mod tests {
 
     #[test]
     fn install_all_sets_up_connected_analyzers_before_prestaging() {
-        // Saleae Logic 8 is last in SUPPORTED_DEVICES.
+        // Saleae Logic 8 is near the end of SUPPORTED_DEVICES.
         let backend = MockBackend::with_devices(vec![dev(0x21a9, 0x1004, None, "USB\\VID_21A9&PID_1004\\1")]);
         let r = install_all_supported(&backend, true);
         assert_eq!((r.installed, r.prestaged), (1, SUPPORTED_DEVICES.len() - 1));

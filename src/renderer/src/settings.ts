@@ -1,7 +1,7 @@
 import { DECODER_DEFAULTS, decoderChannels, sameFx2Model } from './actions'
 import { DEFAULT_SCOPE, SCOPE_DURATIONS, fitDuration, parseScope } from './scope'
 import { makeChannels, type DecoderPlacement, type State } from './store'
-import { isStackedConfig, type Channel, type DecoderConfig, type DeviceInfo, type PairedSerialDevice, type ScopeSettings, type TriggerCondition } from './types'
+import { isStackedConfig, type Channel, type DecoderConfig, type DeviceInfo, type PairedSerialDevice, type ScopeSettings, type TriggerCondition, type VoltageThresholdSpec } from './types'
 
 /** The capture settings kept across launches (spec: app-shell, Remembered capture settings). */
 export interface SavedChannel {
@@ -74,6 +74,12 @@ const TRIGGERS: (TriggerCondition | null)[] = [null, 'rising', 'falling', 'edge'
 const SAVED_TRACK_RE = /^(?:c:\d+|d:\d+:\d+)$/
 
 const roundTenth = (v: number) => Math.round(v * 10) / 10
+
+/** The closest threshold the device can be set to. */
+export function fitThreshold(v: number, spec: VoltageThresholdSpec): number {
+  if (spec.choices?.length) return spec.choices.reduce((a, b) => (Math.abs(b - v) < Math.abs(a - v) ? b : a))
+  return clampThreshold(v, spec.min, spec.max, spec.step)
+}
 
 export function clampThreshold(v: number, min: number, max: number, step = 0.1): number {
   const clamped = Math.min(max, Math.max(min, v))
@@ -447,7 +453,7 @@ export function fitToDevice(saved: Saved, devices: DeviceInfo[]): Fitted | null 
   }
   const baseThreshold = saved.voltageThreshold ?? dev.voltageThreshold?.default ?? DEFAULT_VOLTAGE_THRESHOLD
   const fittedThreshold = dev.voltageThreshold
-    ? clampThreshold(baseThreshold, dev.voltageThreshold.min, dev.voltageThreshold.max, dev.voltageThreshold.step)
+    ? fitThreshold(baseThreshold, dev.voltageThreshold)
     : baseThreshold
   const samplerate = dev.samplerates.includes(saved.samplerate) ? saved.samplerate : dev.defaultSamplerate
   return {

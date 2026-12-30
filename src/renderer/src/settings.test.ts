@@ -4,7 +4,7 @@ import type { DeviceInfo } from './types'
 vi.mock('./api', () => ({ bridge: {}, engine: {} }))
 
 import { DECODER_DEFAULTS } from './actions'
-import { fitToDevice, parseSaved, toSaved, type Saved } from './settings'
+import { fitThreshold, fitToDevice, parseSaved, toSaved, type Saved } from './settings'
 import { makeChannels } from './store'
 
 function device(id: string, overrides: Partial<DeviceInfo> = {}): DeviceInfo {
@@ -221,5 +221,11 @@ describe('fitToDevice', () => {
     const bad = parseSaved(JSON.stringify({ ...saved, voltageThreshold: 9.5 }))!
     expect(bad.voltageThreshold).toBeUndefined()
     expect(fitToDevice(bad, [slogic16])?.voltageThreshold).toBe(1.5)
+  })
+
+  it('picks the nearest threshold on hardware with a few fixed ones', () => {
+    const spec = { min: 0.6, max: 1.5, step: 0.1, default: 1.5, choices: [0.6, 0.9, 1.5] }
+    expect([0, 0.7, 0.9, 1.3, 6].map((v) => fitThreshold(v, spec))).toEqual([0.6, 0.6, 0.9, 1.5, 1.5])
+    expect(fitThreshold(1.3, { ...spec, choices: undefined })).toBe(1.3)
   })
 })

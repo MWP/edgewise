@@ -14,7 +14,7 @@ import {
 } from './session'
 import { fitDuration } from './scope'
 import {
-  clampThreshold,
+  fitThreshold,
   fitToDevice,
   loadPairedSerialDevices,
   overlayChannels,
@@ -208,14 +208,7 @@ export function selectDevice(id: string) {
       ? { driverPromptDeviceId: null, linuxUdevPromptDeviceId: null, linuxUdevFallbackCmd: null, overrunRetry: null }
       : {}
   const thresholdPatch = dev.voltageThreshold
-    ? {
-        voltageThreshold: clampThreshold(
-          get().voltageThreshold,
-          dev.voltageThreshold.min,
-          dev.voltageThreshold.max,
-          dev.voltageThreshold.step
-        )
-      }
+    ? { voltageThreshold: fitThreshold(get().voltageThreshold, dev.voltageThreshold) }
     : {}
   set({
     deviceId: id,

@@ -360,10 +360,14 @@ impl Engine {
         *self.fw_dirs.lock() = dirs;
     }
 
-    /// Copies Saleae Logic 8 firmware out of an installed Saleae Logic 2 into the
-    /// first firmware folder. Call only after the user has agreed to the copy.
+    /// Copies Saleae firmware out of an installed Saleae Logic 2 into the first
+    /// firmware folder: the Logic Pro 16's when `file` is one of its files, otherwise the
+    /// Logic 8's. Call only after the user has agreed to the copy.
     #[cfg(feature = "hardware")]
-    pub fn import_saleae_firmware(&self, source_path: Option<PathBuf>) -> Result<usize, String> {
+    pub fn import_saleae_firmware(&self, source_path: Option<PathBuf>, file: &str) -> Result<usize, String> {
+        if devices::saleae_pro::owns_firmware(file) {
+            return devices::saleae_pro::import_from_logic2(&self.fw_dirs.lock(), source_path.as_deref());
+        }
         devices::saleae::import_from_logic2_path(&self.fw_dirs.lock(), source_path.as_deref())
     }
 

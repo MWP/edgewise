@@ -893,7 +893,7 @@ pub fn scan(fw_dirs: &[PathBuf]) -> Vec<DeviceInfo> {
                 }),
                 missing_firmware: missing.then(|| FIRMWARE[0].to_string()),
                 needs_winusb_driver: needs_winusb,
-                voltage_threshold: Some(VoltageThresholdSpec { min: 0.0, max: 6.0, step: 0.1, default: 1.5 }),
+                voltage_threshold: Some(VoltageThresholdSpec { min: 0.0, max: 6.0, step: 0.1, default: 1.5, choices: None }),
                 max_samples: None,
                 port_name: None,
                 baud_rate: None,

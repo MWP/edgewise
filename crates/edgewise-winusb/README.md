@@ -1,6 +1,6 @@
 # edgewise-winusb
 
-Standalone Windows helper binary used by Edgewise and its Windows NSIS installer to bind Microsoft's built-in **WinUSB** driver for Edgewise's supported USB logic analyzers (Cypress FX2 / `fx2lafw` clones and Saleae Logic 8) without requiring users to run Zadig manually.
+Standalone Windows helper binary used by Edgewise and its Windows NSIS installer to bind Microsoft's built-in **WinUSB** driver for Edgewise's supported USB logic analyzers (Cypress FX2 / `fx2lafw` clones, Saleae Logic 8 and Logic Pro 16) without requiring users to run Zadig manually.
 
 ## Safety guarantees
 
