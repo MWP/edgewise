@@ -221,8 +221,13 @@ export interface State {
   trackOrder: string[]
   /** Row heights set by the user, by `heightKey`; rows not listed have the default one. */
   rowHeights: Record<string, number>
+  /** Scale the channels to fill the window height; `rowHeights` then only gives their proportions. */
+  autoLayout: boolean
+  /** Fixed scales for analog channels, by unit; the others scale to what is visible. */
+  analogRanges: Record<string, [number, number]>
   view: View
   plotWidth: number
+  plotHeight: number
   follow: boolean
   /** Unified measurement markers & named bookmarks (A, B, C, D…). */
   markers: Marker[]
@@ -303,8 +308,11 @@ export const useStore = create<State>(() => ({
   reverseChannels: false,
   trackOrder: [],
   rowHeights: {},
+  autoLayout: false,
+  analogRanges: {},
   view: { start: 0, spp: 1000 },
   plotWidth: 1000,
+  plotHeight: 600,
   follow: true,
   markers: [],
   markerRange: null,

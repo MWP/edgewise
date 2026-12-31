@@ -1,6 +1,6 @@
 import { bridge, engine } from './api'
 import { fmtCount, fmtRate, fmtTime } from './format'
-import { clampRowHeight, layoutRows, rowTrackKey } from './layout'
+import { analogHeightKey, channelTrackKey, clampRowHeight, heightKey, layoutRows, rowTrackKey, RULER_H, type Row } from './layout'
 import { colorForBadge, getPrimaryMarkerSample, nextMarkerBadge, resolveMarkerRange } from './markers'
 import { getDecoderSegmentRule } from './packets'
 import {
@@ -36,7 +36,8 @@ import {
   type ContractsState,
   type DecoderPlacement,
   type PipelineState,
-  type PipelineStatusFilter
+  type PipelineStatusFilter,
+  type State
 } from './store'
 import {
   compatibleNativeStackedDecoders,
@@ -119,7 +120,8 @@ export function restoreSettings(saved: Saved | null) {
       ...(saved.voltageThreshold !== undefined ? { voltageThreshold: saved.voltageThreshold } : {}),
       decoderPlacement: saved.decoderPlacement ?? 'below',
       reverseChannels: saved.reverseChannels ?? false,
-      rowHeights: saved.rowHeights ?? {}
+      rowHeights: saved.rowHeights ?? {},
+      autoLayout: saved.autoLayout ?? false
     })
   }
 }
@@ -249,6 +251,8 @@ export function resetSettings() {
     reverseChannels: false,
     trackOrder: [],
     rowHeights: {},
+    autoLayout: false,
+    analogRanges: {},
     segmentRules: [],
     table,
     contracts,
@@ -1000,19 +1004,62 @@ export function resetTrackOrder() {
   set({ trackOrder: [] })
 }
 
-/** Sets the height of the row with this `heightKey`; `null` puts the default back. */
+/** Height for the rows when auto-layout is on, else undefined. */
+export function autoLayoutHeight(s: Pick<State, 'autoLayout' | 'plotHeight'>): number | undefined {
+  return s.autoLayout ? s.plotHeight - RULER_H : undefined
+}
+
+function currentRows(): Row[] {
+  const s = get()
+  return layoutRows(s.channels, s.decoders, { ...s, fitHeight: autoLayoutHeight(s) })
+}
+
+/** The heights to go on from when one is set by hand: with auto-layout on, those on screen. */
+function heightsNow(): Record<string, number> {
+  const { rowHeights, autoLayout } = get()
+  if (!autoLayout) return rowHeights
+  const shown = currentRows().flatMap((r) => {
+    const key = heightKey(r)
+    return key === null ? [] : [[key, clampRowHeight(key, r.h)] as const]
+  })
+  return { ...rowHeights, ...Object.fromEntries(shown) }
+}
+
+export function setAutoLayout(autoLayout: boolean) {
+  set({ autoLayout })
+}
+
+/** Sets the height of the row with this `heightKey`; `null` puts the default back. Ends auto-layout. */
 export function setRowHeight(key: string, height: number | null) {
-  const { [key]: current, ...rest } = get().rowHeights
-  if (height === null) {
-    if (current !== undefined) set({ rowHeights: rest })
-    return
-  }
-  const h = clampRowHeight(key, height)
-  if (h !== current) set({ rowHeights: { ...rest, [key]: h } })
+  const { [key]: current, ...rest } = heightsNow()
+  const h = height === null ? undefined : clampRowHeight(key, height)
+  if (h === current && !get().autoLayout) return
+  set({ rowHeights: h === undefined ? rest : { ...rest, [key]: h }, autoLayout: false })
+}
+
+/** Gives all channels, or those of the same type, the height of the row with this `heightKey`. Ends auto-layout. */
+export function matchRowHeights(key: string, sameTypeOnly: boolean) {
+  const row = currentRows().find((r) => heightKey(r) === key)
+  if (!row) return
+  const { channels, analogChannels } = get()
+  const keys = [
+    ...(sameTypeOnly && row.kind !== 'channel' ? [] : channels.map((c) => channelTrackKey(c.index))),
+    ...(sameTypeOnly && row.kind !== 'analog' ? [] : analogChannels.map((a) => analogHeightKey(a.name)))
+  ]
+  set({
+    rowHeights: { ...heightsNow(), ...Object.fromEntries(keys.map((k) => [k, clampRowHeight(k, row.h)])) },
+    autoLayout: false
+  })
+}
+
+/** Fixes the scale of all analog channels with this unit; `null` lets them scale themselves again. */
+export function setAnalogRange(unit: string, range: [number, number] | null) {
+  const { [unit]: _, ...rest } = get().analogRanges
+  set({ analogRanges: range ? { ...rest, [unit]: range } : rest })
 }
 
 export function resetRowHeights() {
-  set({ rowHeights: {} })
+  set({ rowHeights: {}, autoLayout: false })
 }
 
 /**
@@ -1023,7 +1070,7 @@ export function resetRowHeights() {
  */
 export function reorderTrack(fromKey: string, toKey: string) {
   if (fromKey === toKey) return
-  const { channels, decoders, buses, decoderPlacement, reverseChannels, trackOrder } = get()
+  const { channels, reverseChannels, trackOrder } = get()
   if (trackOrder.length === 0 && fromKey.startsWith('ch:') && toKey.startsWith('ch:')) {
     const fromCh = Number(fromKey.slice(3))
     const toCh = Number(toKey.slice(3))
@@ -1040,13 +1087,7 @@ export function reorderTrack(fromKey: string, toKey: string) {
     set({ channels: visual.reverse() })
     return
   }
-  const visibleKeys = layoutRows(channels, decoders, {
-    decoderPlacement,
-    reverseChannels,
-    trackOrder,
-    buses,
-    analogChannels: get().analogChannels
-  }).map(rowTrackKey)
+  const visibleKeys = currentRows().map(rowTrackKey)
   const a = visibleKeys.indexOf(fromKey)
   const b = visibleKeys.indexOf(toKey)
   if (a < 0 || b < 0) return
@@ -1971,6 +2012,7 @@ export async function reopenSimPicker() {
 async function applyLoadedCapture(path: string, loaded: LoadedCapture) {
   const { names, session, sim } = loaded
   const missingSamplerate = loaded.hasSamplerate === false
+  set({ analogRanges: {} })
   if (session) {
     pendingRestore = null
     inFlightDiffKey = null

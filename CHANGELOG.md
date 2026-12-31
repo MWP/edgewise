@@ -3,6 +3,7 @@
 ## Unreleased
 
 - **Channel heights**: Drag the bottom edge of a digital or analog channel's label to make it taller or shorter; double-click the edge to reset it. Heights are remembered between launches, and the track layout menu can reset them all.
+- **Channel list menu**: Right-click the channel list to fit all channels to the window height (Auto-layout), give all or similar channels the same height, or put all analog channels on the same voltage scale.
 
 ## v1.0.0-beta.11 — Native OLS/SUMP Serial Driver & Smooth Serial Device Discovery
 

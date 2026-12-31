@@ -156,6 +156,11 @@ describe('row heights', () => {
     expect(parse({ 'ch:0': 'tall', 'dec:1:0': 90, 'ch:x': 90 })).toBeUndefined()
     expect(parse([1, 2])).toBeUndefined()
   })
+
+  it('remembers auto-layout only when it is on', () => {
+    const parse = (autoLayout: unknown) => parseSaved(JSON.stringify({ ...customised(), autoLayout }))!.autoLayout
+    expect([true, false, 'yes', undefined].map(parse)).toEqual([true, undefined, undefined, undefined])
+  })
 })
 
 describe('fitToDevice', () => {

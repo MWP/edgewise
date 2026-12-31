@@ -108,6 +108,8 @@ export interface Frame {
   scalarStates?: Map<number, ScalarStateSpan[]> | null
   busSpans?: Map<number, BusSpan[]> | null
   analogWaves?: Map<number, { kind: 'lod'; data: Float32Array; start: number; spp: number } | { kind: 'raw'; data: Float32Array; first: number }> | null
+  /** Fixed scales by unit; other analog channels scale to what is visible. */
+  analogRanges?: Record<string, [number, number]>
 }
 
 export function annKey(id: number, row: number) {
@@ -235,7 +237,7 @@ export function drawFrame(ctx: CanvasRenderingContext2D, w: number, h: number, d
     } else if (r.kind === 'analog') {
       const aw = f.analogWaves?.get(r.analog.index) ?? null
       const color = adaptTraceColor(r.analog.color, theme.mode)
-      drawAnalogTrack(ctx, w, dpr, r.y, r.h, r.analog.min, r.analog.max, r.analog.unit, color, f, aw, theme)
+      drawAnalogTrack(ctx, w, dpr, r.y, r.h, r.analog.min, r.analog.max, f.analogRanges?.[r.analog.unit] ?? null, r.analog.unit, color, f, aw, theme)
     } else {
       const hl = f.highlight?.decoder === r.dec.id && f.highlight.row === r.row ? f.highlight : null
       drawAnnotations(ctx, w, r.y, r.h, f.annotations.get(annKey(r.dec.id, r.row)) ?? [], r.dec.color, x, hl, theme)
@@ -853,26 +855,8 @@ function fmtVolt(v: number, unit: string): string {
   return `${v.toFixed(abs >= 10 ? 1 : 2)} ${unit}`
 }
 
-function drawAnalogTrack(
-  ctx: CanvasRenderingContext2D,
-  w: number,
-  dpr: number,
-  y: number,
-  h: number,
-  metaMin: number | null,
-  metaMax: number | null,
-  unit: string,
-  color: string,
-  f: Frame,
-  aw: { kind: 'lod'; data: Float32Array; start: number; spp: number } | { kind: 'raw'; data: Float32Array; first: number } | null,
-  theme: CanvasTheme
-) {
-  const pad = 8
-  const top = y + pad
-  const bot = y + h - pad
-  const ph = Math.max(bot - top, 1)
-
-  // Determine vertical range (padded slightly around signal extrema).
+/** The scale that fits an analog channel's visible signal, with a little room around it. */
+export function analogRange(metaMin: number | null, metaMax: number | null, aw: { data: Float32Array } | null): [number, number] {
   let vmin = metaMin ?? -1
   let vmax = metaMax ?? 1
   if (aw) {
@@ -896,8 +880,30 @@ function drawAnalogTrack(
     vmax = mid + 0.5
   }
   const margin = (vmax - vmin) * 0.1
-  vmin -= margin
-  vmax += margin
+  return [vmin - margin, vmax + margin]
+}
+
+function drawAnalogTrack(
+  ctx: CanvasRenderingContext2D,
+  w: number,
+  dpr: number,
+  y: number,
+  h: number,
+  metaMin: number | null,
+  metaMax: number | null,
+  fixedRange: [number, number] | null,
+  unit: string,
+  color: string,
+  f: Frame,
+  aw: { kind: 'lod'; data: Float32Array; start: number; spp: number } | { kind: 'raw'; data: Float32Array; first: number } | null,
+  theme: CanvasTheme
+) {
+  const pad = 8
+  const top = y + pad
+  const bot = y + h - pad
+  const ph = Math.max(bot - top, 1)
+
+  const [vmin, vmax] = fixedRange ?? analogRange(metaMin, metaMax, aw)
   const span = vmax - vmin
   const vy = (v: number) => bot - ((v - vmin) / span) * ph
 
@@ -925,6 +931,10 @@ function drawAnalogTrack(
 
   // Draw waveform envelope (LOD) or crisp raw polyline.
   if (aw && aw.data.length > 0) {
+    ctx.save()
+    ctx.beginPath()
+    ctx.rect(0, y, w, h)
+    ctx.clip()
     if (aw.kind === 'raw') {
       const invSpp = 1 / f.view.spp
       ctx.strokeStyle = color
@@ -984,6 +994,7 @@ function drawAnalogTrack(
       }
       ctx.stroke()
     }
+    ctx.restore()
   }
 
   // Voltage scale labels along the left edge.
