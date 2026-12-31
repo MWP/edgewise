@@ -510,6 +510,11 @@ impl Capture {
         analog.append(channel, samples);
     }
 
+    /// Keep another capture's analog samples, sharing them.
+    pub fn share_analog(&self, analog: &AnalogSnapshot) {
+        self.state.lock().analog = Arc::new(AnalogStore::from_snapshot(analog));
+    }
+
     pub fn analog_snapshot(&self) -> AnalogSnapshot {
         self.state.lock().analog.snapshot()
     }

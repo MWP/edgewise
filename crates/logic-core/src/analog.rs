@@ -276,6 +276,24 @@ impl AnalogStore {
         }
     }
 
+    /// The samples of a snapshot, sharing its blocks.
+    pub fn from_snapshot(snap: &AnalogSnapshot) -> Self {
+        let chs = snap
+            .channels
+            .iter()
+            .map(|c| AnalogChannelState {
+                name: c.name.clone(),
+                unit: c.unit.clone(),
+                chunks: c.chunks.clone(),
+                len: c.len,
+                global_min: c.global_min,
+                global_max: c.global_max,
+                has_finite: c.has_finite,
+            })
+            .collect();
+        Self { channels: Mutex::new(chs) }
+    }
+
     pub fn append(&self, channel: usize, samples: &[f32]) {
         let mut chs = self.channels.lock();
         if let Some(ch) = chs.get_mut(channel) {

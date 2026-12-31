@@ -6,6 +6,7 @@
 - **Channel heights**: Drag the bottom edge of a digital or analog channel's label to make it taller or shorter; double-click the edge to reset it. Heights are remembered between launches, and the track layout menu can reset them all.
 - **Sample dots**: Zoomed in, digital and analog traces show a dot on each recorded sample.
 - **Narrow windows**: The Start button and capture settings now stay visible when the window is narrow.
+- **Glitch filter**: Turning it on no longer removes analog tracks.
 
 ## v1.0.0-beta.11 — Native OLS/SUMP Serial Driver & Smooth Serial Device Discovery
 
