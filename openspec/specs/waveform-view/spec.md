@@ -261,6 +261,10 @@ The top bar SHALL provide a Filter control that suppresses pulses narrower than 
 - **WHEN** the user selects `< 3 samples` in the Filter popover on a noisy capture and later switches back to Off
 - **THEN** pulses narrower than 3 samples disappear while active and reappear unchanged when turned Off
 
+#### Scenario: Filter a mixed-signal capture
+- **WHEN** the filter is on for a capture with analog channels
+- **THEN** the analog tracks stay as they were recorded
+
 ### Requirement: Channel ordering and colour customisation
 The user SHALL be able to drag channel labels in the gutter to reorder channels and click a channel's colour bar to cycle its colour. Custom channel order SHALL be persisted in remembered settings.
 
