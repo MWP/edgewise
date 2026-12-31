@@ -1,3 +1,5 @@
+#[cfg(feature = "hardware")]
+mod memory;
 pub mod analog;
 pub mod analyze;
 pub mod bursts;

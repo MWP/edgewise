@@ -210,6 +210,13 @@ fn alloc_levels<T>() -> [Vec<CompactNode<T>>; LEVELS] {
     std::array::from_fn(|l| Vec::with_capacity(CHUNK >> (FAN_BITS as usize * (l + 1))))
 }
 
+/// A copy with the same room to grow; a plain `clone` would have to move as samples arrive.
+pub(crate) fn clone_with_room<T: Clone>(v: &Vec<T>) -> Vec<T> {
+    let mut out = Vec::with_capacity(v.capacity());
+    out.extend_from_slice(v);
+    out
+}
+
 fn raw_compact<T: Word>(data: &[u8], a: usize, b: usize) -> CompactNode<T> {
     let mut prev = T::read_at(data, a);
     let first = prev;
@@ -253,7 +260,6 @@ fn rebuild_typed<T: Word>(levels: &mut [Vec<CompactNode<T>>; LEVELS], data: &[u8
     }
 }
 
-#[derive(Clone)]
 enum Levels {
     U8([Vec<CompactNode<u8>>; LEVELS]),
     U16([Vec<CompactNode<u16>>; LEVELS]),
@@ -301,13 +307,32 @@ impl Levels {
     }
 }
 
-#[derive(Clone)]
 pub struct Chunk {
     unitsize: usize,
     len: usize,
     data: Vec<u8>,
     /// levels[l] summarises spans of 32^(l+1) samples at the chunk's native word width.
     levels: Levels,
+}
+
+impl Clone for Levels {
+    fn clone(&self) -> Self {
+        fn copy<T: Clone>(lv: &[Vec<CompactNode<T>>; LEVELS]) -> [Vec<CompactNode<T>>; LEVELS] {
+            std::array::from_fn(|l| clone_with_room(&lv[l]))
+        }
+        match self {
+            Levels::U8(lv) => Levels::U8(copy(lv)),
+            Levels::U16(lv) => Levels::U16(copy(lv)),
+            Levels::U32(lv) => Levels::U32(copy(lv)),
+            Levels::U64(lv) => Levels::U64(copy(lv)),
+        }
+    }
+}
+
+impl Clone for Chunk {
+    fn clone(&self) -> Self {
+        Chunk { unitsize: self.unitsize, len: self.len, data: clone_with_room(&self.data), levels: self.levels.clone() }
+    }
 }
 
 impl Chunk {
@@ -474,7 +499,8 @@ pub fn append_chunks(chunks: &mut Vec<Arc<Chunk>>, unitsize: usize, mut bytes: &
 
 struct State {
     meta: CaptureMeta,
-    chunks: Vec<Arc<Chunk>>,
+    /// Shared with snapshots, so that taking one costs the same however long the capture is.
+    chunks: Arc<Vec<Arc<Chunk>>>,
     /// Local index in chunk 0 of sample 0; earlier samples there are not part of the capture.
     origin: usize,
     len: u64,
@@ -493,7 +519,7 @@ impl Capture {
         Capture {
             state: Mutex::new(State {
                 meta: CaptureMeta { samplerate, channels, unitsize, trigger: None },
-                chunks: Vec::new(),
+                chunks: Arc::default(),
                 origin: 0,
                 len: 0,
                 analog: Arc::new(AnalogStore::new()),
@@ -522,7 +548,7 @@ impl Capture {
     pub fn append(&self, bytes: &[u8]) {
         let mut st = self.state.lock();
         let unitsize = st.meta.unitsize;
-        st.len += append_chunks(&mut st.chunks, unitsize, bytes);
+        st.len += append_chunks(Arc::make_mut(&mut st.chunks), unitsize, bytes);
     }
 
     /// Replace an empty capture's contents with ready-built chunks, without
@@ -549,7 +575,7 @@ impl Capture {
         debug_assert!(chunks.iter().all(|c| c.unitsize == st.meta.unitsize));
         debug_assert!(chunks.iter().rev().skip(1).all(|c| c.len == CHUNK), "only the last chunk may be partial");
         st.len = chunks.iter().map(|c| c.len as u64).sum::<u64>() - origin as u64;
-        st.chunks = chunks;
+        st.chunks = Arc::new(chunks);
         st.origin = origin;
     }
 
@@ -586,7 +612,7 @@ impl Capture {
 #[derive(Clone)]
 pub struct Snapshot {
     pub meta: CaptureMeta,
-    chunks: Vec<Arc<Chunk>>,
+    chunks: Arc<Vec<Arc<Chunk>>>,
     origin: u64,
     pub len: u64,
     pub analog: AnalogSnapshot,
@@ -596,7 +622,7 @@ impl Snapshot {
     pub fn empty() -> Snapshot {
         Snapshot {
             meta: CaptureMeta::default(),
-            chunks: Vec::new(),
+            chunks: Arc::default(),
             origin: 0,
             len: 0,
             analog: AnalogSnapshot::empty(),

@@ -7,6 +7,7 @@
 - **Sample dots**: Zoomed in, digital and analog traces show a dot on each recorded sample.
 - **Narrow windows**: The Start button and capture settings now stay visible when the window is narrow.
 - **Glitch filter**: Turning it on no longer removes analog tracks.
+- **Long captures**: The app no longer crashes when a capture reaches about 8 GB. A capture that would use up the computer's memory now stops and keeps what it recorded.
 
 ## v1.0.0-beta.11 — Native OLS/SUMP Serial Driver & Smooth Serial Device Discovery
 

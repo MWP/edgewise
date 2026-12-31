@@ -79,6 +79,8 @@ pub struct Status {
     pub decode_gen: u64,
     /// Seconds kept before the trigger when the memory cap cut the pre-trigger time short.
     pub pretrigger_kept: Option<f64>,
+    /// Something the user should know about the last capture.
+    pub notice: Option<String>,
     /// Active non-destructive glitch filter minimum pulse width in samples (0 = off).
     pub glitch_filter: u64,
     /// Synchronized analog channels attached to the active capture.
@@ -400,6 +402,7 @@ impl Engine {
             st.state = AcqState::Starting;
             st.message.clear();
             st.pretrigger_kept = None;
+            st.notice = None;
         }
         let stop = Arc::new(AtomicBool::new(false));
         let status = self.status.clone();
@@ -418,6 +421,9 @@ impl Engine {
                 pre_samples,
             ));
             let mut announced = false;
+            #[cfg(feature = "hardware")]
+            let mut memory = crate::memory::MemoryGuard::new();
+            let mut out_of_memory = false;
             let mut analog_sink = |ch: usize, samples: &[f32]| {
                 feeder.borrow_mut().stage_analog(ch, samples);
             };
@@ -437,11 +443,18 @@ impl Engine {
                         st.pretrigger_kept = Some(pre_samples as f64 / opts.samplerate as f64);
                     }
                 }
-                more
+                #[cfg(feature = "hardware")]
+                {
+                    out_of_memory = more && memory.is_low();
+                }
+                more && !out_of_memory
             };
             let progress = |m: &str| status.lock().message = m.to_string();
             let res = driver.acquire_mixed(opts.samplerate, &mut sink, &mut analog_sink, &stop2, &progress);
             let mut st = status.lock();
+            if out_of_memory {
+                st.notice = Some("Stopped because the computer was running out of memory. Everything recorded up to then was kept.".into());
+            }
             match res {
                 Ok(()) => {
                     st.state = AcqState::Done;
@@ -488,6 +501,7 @@ impl Engine {
         st.state = AcqState::Idle;
         st.message.clear();
         st.pretrigger_kept = None;
+        st.notice = None;
     }
 
     pub fn status(&self) -> Status {
@@ -571,6 +585,7 @@ impl Engine {
             st.state = AcqState::Done;
             st.message.clear();
             st.pretrigger_kept = None;
+            st.notice = None;
         }
         if let Some(ref s) = session {
             if s.glitch_filter > 1 {
@@ -613,6 +628,7 @@ impl Engine {
             st.state = AcqState::Done;
             st.message.clear();
             st.pretrigger_kept = None;
+            st.notice = None;
         }
         if let Some(ref s) = session {
             if s.glitch_filter > 1 {
@@ -651,6 +667,7 @@ impl Engine {
             st.state = AcqState::Done;
             st.message.clear();
             st.pretrigger_kept = None;
+            st.notice = None;
         }
         Ok(LoadedCapture {
             names: loaded.channel_names,
@@ -676,6 +693,7 @@ impl Engine {
             st.state = AcqState::Done;
             st.message.clear();
             st.pretrigger_kept = None;
+            st.notice = None;
         }
         Ok(LoadedCapture {
             names: loaded.channel_names,

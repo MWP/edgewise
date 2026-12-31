@@ -126,6 +126,8 @@ export interface Status {
   decodeGen: number
   /** Seconds kept before the trigger when the memory cap cut the pre-trigger time short. */
   pretriggerKept: number | null
+  /** Something the user should know about the last capture. */
+  notice?: string | null
   /** Active non-destructive glitch filter min pulse width in samples (0 = off). */
   glitchFilter: number
   /** Synchronized analog channels attached to the active capture. */
