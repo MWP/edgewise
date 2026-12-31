@@ -324,6 +324,62 @@ select {
   min-width: 120px;
 }
 
+/* The capture settings give way before the Start button leaves the window. */
+@media (max-width: 1400px) {
+  .capture-bar .controls {
+    min-width: 0;
+    flex-shrink: 1;
+  }
+
+  .capture-bar .field-group,
+  .capture-bar .field-group > .field,
+  .capture-bar .controls > label {
+    flex: 0 1 auto;
+    min-width: 0;
+  }
+
+  .capture-bar .field-group select,
+  .capture-bar .controls > label select {
+    width: 100%;
+    min-width: 56px;
+  }
+
+  /* The device name is the longest and still recognisable when cut off. */
+  .capture-bar .field-group:first-child {
+    flex-shrink: 6;
+  }
+
+  .capture-bar .field-label {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .capture-bar .device-note {
+    flex: 0 1000 auto;
+  }
+}
+
+@media (max-width: 1200px) {
+  .capture-bar .brand span,
+  .capture-bar .device-note {
+    display: none;
+  }
+
+  .capture-bar {
+    gap: 6px;
+  }
+
+  .capture-bar .controls {
+    gap: 5px;
+  }
+
+  .capture-bar .controls > label select {
+    padding: 0 18px 0 7px;
+    background-position: right 5px center;
+  }
+}
+
 select:hover,
 input:hover {
   border-color: var(--border-hover);
