@@ -382,3 +382,18 @@ After a first match, matching a second pair of edges SHALL keep the first pair t
 #### Scenario: Next capture
 - **WHEN** the user records again after matching two points
 - **THEN** the drift correction still applies, and the devices are placed by when their samples arrived
+
+### Requirement: Analysis across devices
+In a capture from several devices, the analysis tools SHALL cover all of them and name the device wherever a channel is named. Auto detect, Issues, Stats and the diagnostic report SHALL examine each device's own samples at its own rate, and show the results together at their places on the time axis. The glitch filter's time SHALL be converted to samples for each device.
+
+Timing contracts and pipelines SHALL accept channels and decoders of different devices. Their resolution SHALL be that of the slowest device involved, only time that all of a rule's devices recorded SHALL count, and the panel SHALL say that such results depend on how the devices are lined up. Changing the alignment SHALL update them.
+
+Diff SHALL compare each device with the reference's device of the same name, or the next one left if none has that name, around one common anchor. The ghost overlay SHALL work for every device.
+
+#### Scenario: Pulse seen by two devices
+- **WHEN** a contract measures from a rising edge on one device to the falling edge of the same signal on another that is lined up with it
+- **THEN** the time equals the pulse width to within a sample of the slower device, and the panel mentions the alignment
+
+#### Scenario: One device moved
+- **WHEN** a capture from two devices is compared with itself after one device was moved by 10 µs
+- **THEN** only that device's channels show differences, of 10 µs

@@ -31,7 +31,8 @@
 //!   `(p95_us, mean_us, stalled_here)` (breaking ties by lowest `hop_index`); falls back to max
 //!   `stalled_here > 0` if no hop has completed samples.
 
-use crate::capture::{channel_mask, Snapshot, MAX_CHANNELS};
+use crate::capture::{Snapshot, MAX_CHANNELS};
+use crate::timeline::{join_channel, Timeline};
 use crate::contracts::EdgeKind;
 use crate::decoders::{class, parse_byte_token_with_dec, Annotation, DecoderConfig, Format};
 use serde::{Deserialize, Serialize};
@@ -178,6 +179,8 @@ pub struct PipelineTraceReport {
     pub traces: Vec<CausalTrace>,
     pub truncated: bool,
     pub warning: Option<String>,
+    /// Whether the stages belong to different devices, so that delays depend on how these are lined up.
+    pub across_devices: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -235,6 +238,7 @@ fn empty_report(spec: &PipelineSpec, warning: Option<String>) -> PipelineTraceRe
         traces: Vec::new(),
         truncated: false,
         warning,
+        across_devices: false,
     }
 }
 
@@ -673,7 +677,7 @@ fn extract_decoder_events(
 }
 
 fn extract_gpio_events(
-    snap: &Snapshot,
+    t: &Timeline,
     channel: u8,
     edge: EdgeKind,
     lo: u64,
@@ -681,19 +685,19 @@ fn extract_gpio_events(
     warnings: &mut Vec<String>,
     truncated_stage: &mut bool,
 ) -> Vec<StageEvent> {
-    let ch_cap = snap.meta.channels.min(MAX_CHANNELS) as u8;
-    if channel >= ch_cap {
+    if t.channel(channel).is_none() {
+        let ch_cap = t.part(0).map_or(0, |p| p.snap.meta.channels);
         push_warning(
             warnings,
             format!("Channel D{channel} out of range for capture ({ch_cap} channels)."),
         );
         return Vec::new();
     }
-    let mask = channel_mask(channel);
+    let name = t.label(channel);
     let mut events = Vec::new();
     let mut edges_seen = 0usize;
     let mut pos = lo.saturating_sub(1);
-    while let Some(e) = snap.next_change(mask, pos) {
+    while let Some(e) = t.next_change(channel, pos) {
         if e >= hi {
             break;
         }
@@ -703,7 +707,7 @@ fn extract_gpio_events(
             *truncated_stage = true;
             break;
         }
-        let high = (snap.get(e) & mask) != 0;
+        let high = t.level(channel, e) == Some(true);
         let matches = match edge {
             EdgeKind::Rising => high,
             EdgeKind::Falling => !high,
@@ -714,7 +718,7 @@ fn extract_gpio_events(
                 row_key: RowKey::Channel { channel },
                 start_sample: e,
                 end_sample: e,
-                summary: format!("D{channel} {}", if high { "↑" } else { "↓" }),
+                summary: format!("{name} {}", if high { "↑" } else { "↓" }),
             });
             if events.len() >= MAX_STAGE_EVENTS {
                 *truncated_stage = true;
@@ -877,7 +881,12 @@ pub fn trace_pipeline(
     decoders: &[(u32, DecoderConfig, Vec<Vec<Annotation>>)],
     spec: &PipelineSpec,
 ) -> PipelineTraceReport {
-    let rate = snap.meta.samplerate;
+    trace_on(&Timeline::single(snap.clone()), decoders, spec)
+}
+
+/// Like `trace_pipeline`; the stages may belong to different devices. Annotations are on the time axis.
+pub fn trace_on(t: &Timeline, decoders: &[(u32, DecoderConfig, Vec<Vec<Annotation>>)], spec: &PipelineSpec) -> PipelineTraceReport {
+    let rate = t.samplerate;
     if rate == 0 {
         return empty_report(
             spec,
@@ -893,9 +902,10 @@ pub fn trace_pipeline(
         );
     }
 
-    let hi = spec.end_sample.unwrap_or(snap.len).min(snap.len);
+    let len = t.len();
+    let hi = spec.end_sample.unwrap_or(len).min(len);
     let lo = spec.start_sample.unwrap_or(0);
-    if snap.len < 2 || lo >= hi {
+    if len < 2 || lo >= hi {
         let msg = if spec.start_sample.is_some() && spec.end_sample.is_some() && lo >= hi {
             Some("Invalid sample range: startSample >= endSample.".into())
         } else {
@@ -960,7 +970,7 @@ pub fn trace_pipeline(
                 &mut truncated,
             ),
             StageKind::GpioEdge { channel, edge } => {
-                extract_gpio_events(snap, *channel, *edge, lo, hi, &mut warnings, &mut truncated)
+                extract_gpio_events(t, *channel, *edge, lo, hi, &mut warnings, &mut truncated)
             }
             StageKind::PwmDutyShift {
                 decoder_id,
@@ -1320,6 +1330,7 @@ pub fn trace_pipeline(
         traces,
         truncated,
         warning,
+        across_devices: false,
     }
 }
 
@@ -1332,11 +1343,11 @@ fn ch_name(idx: u8, channel_names: &[String]) -> String {
         .unwrap_or_else(|| format!("D{idx}"))
 }
 
-pub fn suggest_pipelines(
-    snap: &Snapshot,
-    decoders: &[(u32, DecoderConfig)],
-    channel_names: &[String],
-) -> Vec<PipelineSpec> {
+pub fn suggest_pipelines(snap: &Snapshot, decoders: &[(u32, DecoderConfig)], channel_names: &[String]) -> Vec<PipelineSpec> {
+    suggest_on(&Timeline::single(snap.clone()), decoders, channel_names)
+}
+
+pub fn suggest_on(t: &Timeline, decoders: &[(u32, DecoderConfig)], channel_names: &[String]) -> Vec<PipelineSpec> {
     let mut sorted: Vec<&(u32, DecoderConfig)> = decoders.iter().collect();
     sorted.sort_by_key(|(id, _)| *id);
 
@@ -1631,10 +1642,13 @@ pub fn suggest_pipelines(
     }
 
     // Fallback starter template using active channels when < 2 decoders or no presets matched.
-    if specs.is_empty() && snap.len >= 2 {
-        let ch_count = snap.meta.channels.min(MAX_CHANNELS) as u8;
-        let active_channels: Vec<u8> = (0..ch_count)
-            .filter(|&ch| snap.next_change(channel_mask(ch), 0).is_some())
+    if specs.is_empty() && t.len() >= 2 {
+        let active_channels: Vec<u8> = t
+            .parts
+            .iter()
+            .enumerate()
+            .flat_map(|(d, p)| (0..p.snap.meta.channels.min(MAX_CHANNELS) as u8).map(move |ch| join_channel(d, ch)))
+            .filter(|&ch| t.next_change(ch, 0).is_some())
             .collect();
         if let Some((dec_id, dec_cfg)) = sorted.first() {
             if let Some(&ch) = active_channels.last() {

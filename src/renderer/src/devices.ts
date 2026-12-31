@@ -1,4 +1,4 @@
-import type { Status } from './types'
+import type { Status, PipelineSpec, PipelineStage } from './types'
 import type { ViewRange } from './view'
 
 // Channels of several devices share one numbering: device 0 keeps its own numbers.
@@ -168,4 +168,29 @@ export function triggerSummary(terms: { channel: number; text: string }[]): stri
     byDevice.set(d, [...(byDevice.get(d) ?? []), t.text])
   }
   return [...byDevice.values()].map((v) => v.join(' & ')).join(' or ')
+}
+
+/** Contract rules with their channels moved; a rule that loses one is dropped. */
+export function moveRules<T extends { sourceCh: number; targetCh: number; qualifierCh: number | null }>(
+  rules: T[],
+  move: (channel: number) => number | null
+): T[] {
+  return rules.flatMap((r) => {
+    const [sourceCh, targetCh] = [move(r.sourceCh), move(r.targetCh)]
+    const qualifierCh = r.qualifierCh === null ? null : move(r.qualifierCh)
+    if (sourceCh === null || targetCh === null || (qualifierCh === null && r.qualifierCh !== null)) return []
+    return sourceCh === r.sourceCh && targetCh === r.targetCh && qualifierCh === r.qualifierCh ? [r] : [{ ...r, sourceCh, targetCh, qualifierCh }]
+  })
+}
+
+/** Pipelines with the channels of their edge stages moved; one that loses a channel is dropped. */
+export function movePipelines(specs: PipelineSpec[], move: (channel: number) => number | null): PipelineSpec[] {
+  return specs.flatMap((spec) => {
+    const stages = spec.stages.map((s) => {
+      if (s.kind.kind !== 'gpioEdge') return s
+      const channel = move(s.kind.channel)
+      return channel === null ? null : { ...s, kind: { ...s.kind, channel } }
+    })
+    return stages.includes(null) ? [] : [{ ...spec, stages: stages as PipelineStage[] }]
+  })
 }

@@ -1372,6 +1372,8 @@ export interface TimingContractResult {
   unpaired: number
   quantumNs: number
   quantizationWarning: string | null
+  /** The channels belong to different devices, so times depend on how these are lined up. */
+  acrossDevices?: boolean
   minNs: number | null
   p5Ns: number | null
   medianNs: number | null
@@ -1479,6 +1481,8 @@ export interface PipelineTraceReport {
   traces: CausalTrace[]
   truncated: boolean
   warning: string | null
+  /** The stages belong to different devices, so delays depend on how these are lined up. */
+  acrossDevices?: boolean
 }
 
 // ---- Session State (.sr edgewise.json) ----

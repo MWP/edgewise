@@ -9,7 +9,9 @@ import {
   formatOffset,
   knownDrift,
   moveChannel,
+  movePipelines,
   moveRowKey,
+  moveRules,
   ownAnalog,
   ownChannel,
   ownView,
@@ -104,4 +106,12 @@ describe('lining up devices', () => {
 it('joins trigger conditions within a device and between devices', () => {
   const t = (channel: number, text: string) => ({ channel, text })
   expect(triggerSummary([t(0, 'a'), t(65, 'b'), t(3, 'c')])).toBe('a & c or b')
+})
+
+it('takes contract rules and pipelines along when devices change places', () => {
+  const move = (c: number) => (c < 64 ? null : c - 64)
+  const rule = { id: 'r', sourceCh: 65, targetCh: 66, qualifierCh: null as number | null }
+  expect(moveRules([rule, { ...rule, targetCh: 3 }, { ...rule, qualifierCh: 3 }], move)).toEqual([{ ...rule, sourceCh: 1, targetCh: 2 }])
+  const spec = (channel: number) => ({ id: 'p', stages: [{ kind: { kind: 'gpioEdge', channel } }, { kind: { kind: 'decoder' } }] }) as any
+  expect(movePipelines([spec(70), spec(2)], move)).toEqual([spec(6)])
 })

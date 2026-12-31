@@ -1,5 +1,6 @@
 //! Cross-capture "Golden vs. Suspect" structural & protocol diffing.
 
+use crate::timeline::{join_channel, Part, Placement, Timeline};
 use crate::capture::{all_channels_mask, channel_mask, Capture, Snapshot, MAX_CHANNELS};
 use crate::decoders::{class, Annotation, DecoderConfig};
 use crate::timeline::split_channel;
@@ -684,6 +685,21 @@ fn remap_bits(ref_bits: u64, cur_to_ref: &[Option<u8>; MAX_CHANNELS]) -> u64 {
     out
 }
 
+/// How a device's samples lie in seconds, and the anchor on that scale.
+#[derive(Clone, Copy)]
+struct Scale {
+    /// Samples per second of the time axis.
+    rate: f64,
+    t0_s: f64,
+}
+
+impl Scale {
+    /// For a device at `at` on an axis of `axis_rate`, with the anchor at `t0_s` seconds of it.
+    fn of(at: &Placement, axis_rate: f64, t0_s: f64) -> Scale {
+        Scale { rate: axis_rate / at.step, t0_s: t0_s - at.offset / axis_rate }
+    }
+}
+
 /// Renders aligned `(first, toggleMask)` pairs mapped into Current channel bit
 /// positions for `width` device-pixel columns starting at Current time `start_s`.
 pub fn render_reference(
@@ -719,8 +735,14 @@ pub fn render_reference(
     )
     .ok()?;
 
-    let ref_rate = ref_snap.meta.samplerate.max(1) as f64;
-    let ref_start = (start_s + (t0_ref_s - t0_cur_s)) * ref_rate;
+    let scale = Scale { rate: ref_snap.meta.samplerate.max(1) as f64, t0_s: t0_ref_s };
+    Some(render_scaled(&ref_snap, &cm, scale, start_s - t0_cur_s, spp_s, width))
+}
+
+/// `start_s` is relative to the anchor.
+fn render_scaled(ref_snap: &Snapshot, cm: &ChannelMatchResult, scale: Scale, start_s: f64, spp_s: f64, width: usize) -> Vec<u64> {
+    let ref_rate = scale.rate;
+    let ref_start = (start_s + scale.t0_s) * ref_rate;
     let ref_spp = spp_s * ref_rate;
     let len_f = ref_snap.len as f64;
     let mut out = vec![0u64; width * 2];
@@ -753,7 +775,7 @@ pub fn render_reference(
         }
     }
 
-    Some(out)
+    out
 }
 
 #[derive(Clone, Copy)]
@@ -765,14 +787,14 @@ struct Edge {
 fn collect_edges(
     snap: &Snapshot,
     ch: u8,
-    t0_s: f64,
+    scale: Scale,
     win_start_s: f64,
     win_end_s: f64,
 ) -> (bool, Vec<Edge>, bool) {
     if snap.len == 0 || win_end_s <= win_start_s {
         return (false, Vec::new(), false);
     }
-    let rate = snap.meta.samplerate.max(1) as f64;
+    let Scale { rate, t0_s } = scale;
     let mask = channel_mask(ch);
     let start_samples = (win_start_s + t0_s) * rate;
     let end_samples = (win_end_s + t0_s) * rate;
@@ -1498,8 +1520,25 @@ pub fn compute_diff(
         mask_cur,
     )?;
 
-    let ref_rate = ref_snap.meta.samplerate.max(1) as f64;
-    let cur_rate = cur_snap.meta.samplerate.max(1) as f64;
+    let ref_scale = Scale { rate: ref_snap.meta.samplerate.max(1) as f64, t0_s: t0_ref_s };
+    let cur_scale = Scale { rate: cur_snap.meta.samplerate.max(1) as f64, t0_s: t0_cur_s };
+    Ok(diff_scaled(ref_cap, &ref_snap, ref_scale, cur_snap, cur_scale, cm, cur_decoders, anchor, tol_ns, per_burst_resync))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn diff_scaled(
+    ref_cap: &ReferenceCapture,
+    ref_snap: &Snapshot,
+    ref_scale: Scale,
+    cur_snap: &Snapshot,
+    cur_scale: Scale,
+    cm: ChannelMatchResult,
+    cur_decoders: &[ReferenceDecoder],
+    anchor: DiffAnchor,
+    tol_ns: f64,
+    per_burst_resync: bool,
+) -> CaptureDiffReport {
+    let (Scale { rate: ref_rate, t0_s: t0_ref_s }, Scale { rate: cur_rate, t0_s: t0_cur_s }) = (ref_scale, cur_scale);
     let overlap_start_s = (-t0_ref_s).max(-t0_cur_s);
     let overlap_end_s = ((ref_snap.len as f64 / ref_rate) - t0_ref_s).min((cur_snap.len as f64 / cur_rate) - t0_cur_s);
 
@@ -1509,8 +1548,8 @@ pub fn compute_diff(
     let mut truncated = false;
 
     for m in &cm.mappings {
-        let (ref_init, ref_edges, ref_trunc) = collect_edges(&ref_snap, m.ref_index, t0_ref_s, overlap_start_s, overlap_end_s);
-        let (cur_init, cur_edges, cur_trunc) = collect_edges(cur_snap, m.cur_index, t0_cur_s, overlap_start_s, overlap_end_s);
+        let (ref_init, ref_edges, ref_trunc) = collect_edges(ref_snap, m.ref_index, ref_scale, overlap_start_s, overlap_end_s);
+        let (cur_init, cur_edges, cur_trunc) = collect_edges(cur_snap, m.cur_index, cur_scale, overlap_start_s, overlap_end_s);
         let (summary, spans, ch_div, ch_trunc) = diff_channel_edges(
             m,
             ref_init,
@@ -1548,7 +1587,7 @@ pub fn compute_diff(
         let cancel = AtomicBool::new(false);
         for cur_dec in cur_decoders {
             if let Some(ref_cfg) = remap_channels(&cur_dec.config, &cm.cur_to_ref) {
-                let rows = ref_cfg.decode(&ref_snap, &cancel);
+                let rows = ref_cfg.decode(ref_snap, &cancel);
                 let auto_ref = ReferenceDecoder {
                     id: cur_dec.id,
                     kind: cur_dec.kind.clone(),
@@ -1646,7 +1685,7 @@ pub fn compute_diff(
         }
     }
 
-    Ok(CaptureDiffReport {
+    CaptureDiffReport {
         anchor,
         tol_ns: tol_ns.max(0.0),
         per_burst_resync,
@@ -1667,7 +1706,216 @@ pub fn compute_diff(
         total_hunk_changes,
         total_regressions,
         truncated,
-    })
+    }
+}
+
+
+/// One device of a reference made from several, with its samples and annotations in its own time.
+#[derive(Clone)]
+pub struct ReferenceDevice {
+    pub name: String,
+    pub cap: ReferenceCapture,
+    pub at: Placement,
+}
+
+/// What captures are compared with. Trigger and marker are positions on the time axis.
+#[derive(Clone)]
+pub struct Reference {
+    pub devices: Vec<ReferenceDevice>,
+    pub samplerate: u64,
+    pub trigger: Option<u64>,
+    pub marker_a: Option<u64>,
+}
+
+impl Reference {
+    pub fn single(cap: ReferenceCapture) -> Reference {
+        Reference {
+            samplerate: cap.samplerate,
+            trigger: cap.trigger,
+            marker_a: cap.marker_a,
+            devices: vec![ReferenceDevice { name: String::new(), cap, at: Placement::IDENTITY }],
+        }
+    }
+
+    pub fn summary(&self) -> ReferenceSummary {
+        let first = &self.devices[0];
+        let mut sum = build_summary(&first.cap);
+        if self.devices.len() == 1 {
+            return sum;
+        }
+        let each: Vec<ReferenceSummary> = self.devices.iter().map(|d| build_summary(&d.cap)).collect();
+        sum.samplerate = self.samplerate;
+        sum.samples = self.devices.iter().map(|d| d.at.to_axis(d.cap.capture.len())).max().unwrap_or(0);
+        sum.duration_s = sum.samples as f64 / self.samplerate.max(1) as f64;
+        sum.channels = self.devices.iter().flat_map(|d| d.cap.channels.iter().map(|c| on(&d.name, c))).collect();
+        sum.trigger = self.trigger;
+        sum.marker_a = self.marker_a;
+        sum.first_edge_sample = self.devices.iter().zip(&each).filter_map(|(d, s)| Some(d.at.to_axis(s.first_edge_sample?))).min();
+        sum.decoders = each.into_iter().flat_map(|s| s.decoders).collect();
+        sum
+    }
+}
+
+fn on(device: &str, what: &str) -> String {
+    if device.is_empty() { what.to_string() } else { format!("{device} · {what}") }
+}
+
+/// A device of the current capture: names and decoders use its own channel numbers and samples.
+pub struct CurrentDevice<'a> {
+    pub part: &'a Part,
+    pub channels: Vec<String>,
+    pub decoders: Vec<ReferenceDecoder>,
+}
+
+struct Pair {
+    cur: usize,
+    reference: usize,
+    channels: ChannelMatchResult,
+}
+
+/// Pairs devices by name, and the rest in order.
+fn pair_devices(r: &Reference, cur: &[CurrentDevice]) -> Vec<Pair> {
+    let mut free: Vec<usize> = (0..r.devices.len()).collect();
+    let mut found = vec![None; cur.len()];
+    for (c, slot) in found.iter_mut().enumerate() {
+        let name = &cur[c].part.name;
+        if let Some(i) = free.iter().position(|&i| !name.is_empty() && r.devices[i].name.eq_ignore_ascii_case(name)) {
+            *slot = Some(free.remove(i));
+        }
+    }
+    for slot in found.iter_mut().filter(|s| s.is_none()) {
+        if !free.is_empty() {
+            *slot = Some(free.remove(0));
+        }
+    }
+    let pair = |(cur_i, reference): (usize, Option<usize>)| {
+        let (c, d) = (&cur[cur_i], &r.devices[reference?].cap);
+        let channels = match_channels(&d.channels, d.capture.snapshot().meta.channels, &c.channels, c.part.snap.meta.channels);
+        Some(Pair { cur: cur_i, reference: reference?, channels })
+    };
+    found.into_iter().enumerate().filter_map(pair).collect()
+}
+
+/// Anchor on both time axes, in seconds.
+fn joint_anchor(r: &Reference, t: &Timeline, pairs: &[Pair], anchor: DiffAnchor, marker_a: Option<u64>) -> Result<(f64, f64), String> {
+    let (rs, cs, missing) = match anchor {
+        DiffAnchor::Trigger => (r.trigger, t.trigger, "has no trigger position; switch Anchor to First Edge or Marker A"),
+        DiffAnchor::MarkerA => (r.marker_a, marker_a.filter(|&m| m < t.len()), "has no Marker A; place Marker A or switch Anchor"),
+        DiffAnchor::FirstEdge => {
+            let first = |snap: &Snapshot, at: &Placement, channels: &mut dyn Iterator<Item = u8>| {
+                snap.next_change(channels.fold(0, |m, c| m | channel_mask(c)), 0).map(|i| at.to_axis(i))
+            };
+            let of_ref = |p: &Pair| first(&r.devices[p.reference].cap.capture.snapshot(), &r.devices[p.reference].at, &mut p.channels.mappings.iter().map(|m| m.ref_index));
+            let of_cur = |p: &Pair| first(&t.parts[p.cur].snap, &t.parts[p.cur].at, &mut p.channels.mappings.iter().map(|m| m.cur_index));
+            (pairs.iter().filter_map(of_ref).min(), pairs.iter().filter_map(of_cur).min(), "has no signal transitions on matched channels")
+        }
+    };
+    let rs = rs.ok_or_else(|| format!("Reference capture {missing}"))?;
+    let cs = cs.ok_or_else(|| format!("Current capture {missing}"))?;
+    Ok((rs as f64 / r.samplerate.max(1) as f64, cs as f64 / t.samplerate.max(1) as f64))
+}
+
+/// Compares device by device around one anchor. Channel numbers in the report are those of the
+/// whole capture, and times are relative to the anchor.
+pub fn compute_joint_diff(
+    r: &Reference,
+    t: &Timeline,
+    cur: &[CurrentDevice],
+    anchor: DiffAnchor,
+    marker_a: Option<u64>,
+    tol_ns: f64,
+    per_burst_resync: bool,
+) -> Result<CaptureDiffReport, String> {
+    if t.is_empty() {
+        return Err("Current capture is empty".to_string());
+    }
+    let pairs = pair_devices(r, cur);
+    let (t0_ref_s, t0_cur_s) = joint_anchor(r, t, &pairs, anchor, marker_a)?;
+    let (ref_rate, cur_rate) = (r.samplerate.max(1) as f64, t.samplerate.max(1) as f64);
+    let mut out: Option<CaptureDiffReport> = None;
+    let mut unpaired_ref: Vec<bool> = vec![true; r.devices.len()];
+    let mut unpaired_cur: Vec<bool> = vec![true; cur.len()];
+    for p in pairs {
+        let (c, d) = (&cur[p.cur], &r.devices[p.reference]);
+        let ref_snap = d.cap.capture.snapshot();
+        if ref_snap.len == 0 || c.part.snap.len == 0 {
+            continue;
+        }
+        (unpaired_ref[p.reference], unpaired_cur[p.cur]) = (false, false);
+        let (rs, cs) = (Scale::of(&d.at, ref_rate, t0_ref_s), Scale::of(&c.part.at, cur_rate, t0_cur_s));
+        let mut one = diff_scaled(&d.cap, &ref_snap, rs, &c.part.snap, cs, p.channels, &c.decoders, anchor, tol_ns, per_burst_resync);
+        let (cur_name, ref_name) = (&c.part.name, &d.name);
+        for m in &mut one.matched_channels {
+            (m.ref_index, m.cur_index) = (join_channel(p.reference, m.ref_index), join_channel(p.cur, m.cur_index));
+            (m.ref_name, m.cur_name) = (on(ref_name, &m.ref_name), on(cur_name, &m.cur_name));
+        }
+        for s in &mut one.channel_summaries {
+            (s.ref_channel, s.cur_channel) = (join_channel(p.reference, s.ref_channel), join_channel(p.cur, s.cur_channel));
+            (s.ref_name, s.cur_name) = (on(ref_name, &s.ref_name), on(cur_name, &s.cur_name));
+        }
+        for s in &mut one.divergence_spans {
+            (s.ref_channel, s.channel) = (join_channel(p.reference, s.ref_channel), join_channel(p.cur, s.channel));
+            s.channel_name = on(cur_name, &s.channel_name);
+        }
+        one.decoder_diffs.iter_mut().for_each(|g| g.label = on(cur_name, &g.label));
+        one.unmatched_ref_channels.iter_mut().for_each(|n| *n = on(ref_name, n));
+        one.unmatched_cur_channels.iter_mut().for_each(|n| *n = on(cur_name, n));
+        out = Some(match out {
+            None => one,
+            Some(mut all) => {
+                all.overlap_start_s = all.overlap_start_s.min(one.overlap_start_s);
+                all.overlap_end_s = all.overlap_end_s.max(one.overlap_end_s);
+                all.matched_channels.extend(one.matched_channels);
+                all.unmatched_ref_channels.extend(one.unmatched_ref_channels);
+                all.unmatched_cur_channels.extend(one.unmatched_cur_channels);
+                all.channel_summaries.extend(one.channel_summaries);
+                all.divergence_spans.extend(one.divergence_spans);
+                all.decoder_diffs.extend(one.decoder_diffs);
+                all.total_divergences += one.total_divergences;
+                all.total_hunk_changes += one.total_hunk_changes;
+                all.total_regressions += one.total_regressions;
+                all.truncated |= one.truncated;
+                all
+            }
+        });
+    }
+    let mut out = out.ok_or("The captures have no device in common that recorded something")?;
+    for (d, _) in r.devices.iter().zip(&unpaired_ref).filter(|(_, &u)| u) {
+        out.unmatched_ref_channels.extend(d.cap.channels.iter().map(|c| on(&d.name, c)));
+    }
+    for (c, _) in cur.iter().zip(&unpaired_cur).filter(|(_, &u)| u) {
+        out.unmatched_cur_channels.extend(c.channels.iter().map(|n| on(&c.part.name, n)));
+    }
+    (out.t0_ref_s, out.t0_cur_s, out.offset_s) = (t0_ref_s, t0_cur_s, t0_cur_s - t0_ref_s);
+    (out.ref_samplerate, out.cur_samplerate) = (r.samplerate, t.samplerate);
+    out.divergence_spans.sort_by(|a, b| a.start_s.total_cmp(&b.start_s).then(a.channel.cmp(&b.channel)));
+    out.truncated |= out.divergence_spans.len() > MAX_TOTAL_SPANS;
+    out.divergence_spans.truncate(MAX_TOTAL_SPANS);
+    Ok(out)
+}
+
+/// The reference's samples for the channels of current device `device`, in that device's channel bits.
+#[allow(clippy::too_many_arguments)]
+pub fn render_joint_reference(
+    r: &Reference,
+    t: &Timeline,
+    cur: &[CurrentDevice],
+    device: usize,
+    start_s: f64,
+    spp_s: f64,
+    width: usize,
+    anchor: DiffAnchor,
+    marker_a: Option<u64>,
+) -> Option<Vec<u64>> {
+    if t.is_empty() || !(spp_s > 0.0 && spp_s.is_finite() && start_s.is_finite()) {
+        return None;
+    }
+    let pairs = pair_devices(r, cur);
+    let (t0_ref_s, t0_cur_s) = joint_anchor(r, t, &pairs, anchor, marker_a).ok()?;
+    let p = pairs.into_iter().find(|p| p.cur == device)?;
+    let d = &r.devices[p.reference];
+    let scale = Scale::of(&d.at, r.samplerate.max(1) as f64, t0_ref_s);
+    Some(render_scaled(&d.cap.capture.snapshot(), &p.channels, scale, start_s - t0_cur_s, spp_s, width.clamp(1, 16_384)))
 }
 
 #[cfg(test)]

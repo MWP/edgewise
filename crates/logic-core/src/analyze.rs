@@ -3743,12 +3743,24 @@ pub fn diagnostic_report(
     decoders: &[(u32, String, Vec<String>, Vec<Vec<Annotation>>)],
     glitch_filter_samples: u64,
 ) -> String {
+    let origin = snap.meta.trigger.unwrap_or(0) as f64;
+    format!("{REPORT_TITLE}{}", report_body(snap, channel_names, decoders, glitch_filter_samples, origin))
+}
+
+pub(crate) const REPORT_TITLE: &str = "# Edgewise Capture Diagnostic Report\n\n";
+
+/// The report without its title, with times counted from sample `origin`, which may lie outside the capture.
+pub(crate) fn report_body(
+    snap: &Snapshot,
+    channel_names: &[String],
+    decoders: &[(u32, String, Vec<String>, Vec<Vec<Annotation>>)],
+    glitch_filter_samples: u64,
+    origin: f64,
+) -> String {
     let mut md = String::new();
     let rate = snap.meta.samplerate.max(1) as f64;
     let dur_ms = (snap.len as f64 / rate) * 1e3;
-    let origin = snap.meta.trigger.unwrap_or(0) as f64;
 
-    md.push_str("# Edgewise Capture Diagnostic Report\n\n");
     md.push_str(&format!(
         "- **Samples:** {} ({:.3} ms @ {})\n",
         snap.len,

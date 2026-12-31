@@ -8,6 +8,8 @@ import {
   knownDrift,
   MAX_DEVICES,
   moveChannel,
+  movePipelines,
+  moveRules,
   moveRowKey,
   ownChannel,
   recordedCounts,
@@ -342,6 +344,12 @@ function listChosenChannels() {
     ),
     pulseTrigger: pulseTrigger && pulseChannel !== null ? { ...pulseTrigger, channel: pulseChannel } : null
   })
+  const { contracts, pipeline } = get()
+  const rules = moveRules(contracts.rules, move)
+  if (rules.length !== contracts.rules.length || rules.some((r, i) => r !== contracts.rules[i])) {
+    set({ contracts: { ...resetContractEvaluationState(contracts), rules } })
+  }
+  if (pipeline.specs.length > 0) set({ pipeline: { ...pipeline, specs: movePipelines(pipeline.specs, move), report: null, reportKey: null, selectedTraceId: null } })
   for (const d of decoders) {
     if (isStackedConfig(d.config)) continue
     const config = mapDecoderChannels(d.config, move)

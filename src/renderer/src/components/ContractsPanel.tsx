@@ -186,6 +186,7 @@ export function ContractsPanel() {
         out.push(`${res.ruleName}: ${res.quantizationWarning}`)
       }
     }
+    if (contracts.results.some((r) => r.acrossDevices)) out.push('Times between devices are only as exact as their alignment (Align menu).')
     return out
   }, [contracts.results, draftQuantWarning])
 
@@ -217,7 +218,7 @@ export function ContractsPanel() {
       setFormError('Min ns cannot exceed Max ns.')
       return
     }
-    const chLabel = (idx: number) => byIndex.find((c) => c.index === idx)?.name ?? `D${ownChannel(idx)}`
+    const chLabel = (idx: number) => channelTitle(byIndex.find((c) => c.index === idx) ?? { index: idx, name: `D${ownChannel(idx)}` }, tags)
     const payload = {
       name: draft.name.trim() || `${chLabel(draft.sourceCh)} ${EDGE_SYM[draft.sourceEdge]} → ${chLabel(draft.targetCh)} ${EDGE_SYM[draft.targetEdge]}`,
       sourceCh: draft.sourceCh,
@@ -240,7 +241,7 @@ export function ContractsPanel() {
     setEditingId(null)
   }
 
-  const chName = (idx: number) => byIndex.find((c) => c.index === idx)?.name ?? `D${ownChannel(idx)}`
+  const chName = (idx: number) => channelTitle(byIndex.find((c) => c.index === idx) ?? { index: idx, name: `D${ownChannel(idx)}` }, tags)
   const origin = status.trigger ?? 0
   const rate = status.samplerate
 

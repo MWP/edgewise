@@ -701,7 +701,7 @@ impl WasmEngine {
         let names: Vec<String> = from_json_str(cur_channels_json)?;
         Ok(self
             .inner
-            .reference_render(start_s, spp_s, width, anc, opt_sample(cur_marker_a), names)
+            .reference_render(start_s, spp_s, width, anc, opt_sample(cur_marker_a), names, 0)
             .map(|data| {
                 let out = BigUint64Array::new_with_length(data.len() as u32);
                 out.copy_from(&data);

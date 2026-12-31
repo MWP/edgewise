@@ -231,8 +231,9 @@ export const engine = {
     width: number,
     anchor: DiffAnchor,
     curMarkerA: number | null,
-    curChannels: string[]
-  ): Promise<BigUint64Array | null> => call('referenceRender', startS, sppS, width, anchor, curMarkerA, curChannels),
+    curChannels: string[],
+    device = 0
+  ): Promise<BigUint64Array | null> => call('referenceRender', startS, sppS, width, anchor, curMarkerA, curChannels, device),
   computeDiff: (
     anchor: DiffAnchor,
     curMarkerA: number | null,

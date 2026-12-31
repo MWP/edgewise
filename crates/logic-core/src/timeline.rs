@@ -164,6 +164,33 @@ impl Timeline {
         (i < p.snap.len).then(|| p.snap.get(i) & mask != 0)
     }
 
+    /// Level that `channel` changes to exactly at `pos`, if it does.
+    pub fn change_at(&self, channel: u8, pos: u64) -> Option<bool> {
+        let (p, mask) = self.channel(channel)?;
+        let i = p.at.sample_at(pos).filter(|&i| i > 0 && i < p.snap.len && p.at.to_axis(i) == pos)?;
+        let v = p.snap.get(i);
+        ((v ^ p.snap.get(i - 1)) & mask != 0).then(|| v & mask != 0)
+    }
+
+    /// Lowest sample rate among the devices of these channels, which limits how exact a time between them is.
+    pub fn slowest_rate(&self, channels: &[u8]) -> u64 {
+        channels.iter().filter_map(|&c| Some(self.channel(c)?.0.snap.meta.samplerate)).min().unwrap_or(self.samplerate)
+    }
+
+    /// Stretch of the axis that the devices of all these channels recorded.
+    pub fn common_range(&self, channels: &[u8]) -> (u64, u64) {
+        channels.iter().filter_map(|&c| Some(self.channel(c)?.0)).fold((0, self.len()), |(lo, hi), p| (lo.max(p.at.to_axis(0)), hi.min(p.end())))
+    }
+
+    /// What to call a channel in a message: with several devices, the device as well.
+    pub fn label(&self, channel: u8) -> String {
+        let (device, ch) = split_channel(channel);
+        match self.parts.get(device) {
+            Some(p) if self.parts.len() > 1 => format!("{} D{ch}", p.name),
+            _ => format!("D{channel}"),
+        }
+    }
+
     /// First change of `channel` after `from`.
     pub fn next_change(&self, channel: u8, from: u64) -> Option<u64> {
         let (p, mask) = self.channel(channel)?;

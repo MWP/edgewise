@@ -1,6 +1,7 @@
 //! Cross-channel timing contract & setup/hold / handshake verifier (Feature F2).
 
-use crate::capture::{channel_mask, Snapshot, MAX_CHANNELS};
+use crate::capture::Snapshot;
+use crate::timeline::{split_channel, Timeline};
 use crate::decoders::{ClkEdge, DecoderConfig};
 use serde::{Deserialize, Serialize};
 
@@ -95,6 +96,8 @@ pub struct TimingContractResult {
     pub unpaired: u64,
     pub quantum_ns: f64,
     pub quantization_warning: Option<String>,
+    /// Whether the channels belong to different devices, so that times depend on how these are lined up.
+    pub across_devices: bool,
     pub min_ns: Option<f64>,
     pub p5_ns: Option<f64>,
     pub median_ns: Option<f64>,
@@ -105,6 +108,11 @@ pub struct TimingContractResult {
     pub histogram_bins: Vec<HistogramBin>,
     pub violations: Vec<TimingViolation>,
     pub truncated: bool,
+}
+
+fn across_devices(rule: &TimingContractRule) -> bool {
+    let device = split_channel(rule.source_ch).0;
+    [Some(rule.target_ch), rule.qualifier_ch].into_iter().flatten().any(|c| split_channel(c).0 != device)
 }
 
 fn empty_result(rule: &TimingContractRule, quantum_ns: f64, warning: Option<String>) -> TimingContractResult {
@@ -120,6 +128,7 @@ fn empty_result(rule: &TimingContractRule, quantum_ns: f64, warning: Option<Stri
         unpaired: 0,
         quantum_ns,
         quantization_warning: warning,
+        across_devices: across_devices(rule),
         min_ns: None,
         p5_ns: None,
         median_ns: None,
@@ -180,52 +189,35 @@ fn bound_quantization_warning(
 }
 
 #[inline]
-fn matches_edge(snap: &Snapshot, idx: u64, mask: u64, kind: EdgeKind) -> bool {
-    if idx == 0 || idx >= snap.len {
-        return false;
-    }
-    let cur = snap.get(idx);
-    let prev = snap.get(idx - 1);
-    if (cur ^ prev) & mask == 0 {
-        return false;
-    }
-    match kind {
-        EdgeKind::Any => true,
-        EdgeKind::Rising => (cur & mask) != 0,
-        EdgeKind::Falling => (cur & mask) == 0,
+fn matches_edge(t: &Timeline, pos: u64, ch: u8, kind: EdgeKind) -> bool {
+    match (t.change_at(ch, pos), kind) {
+        (None, _) => false,
+        (Some(_), EdgeKind::Any) => true,
+        (Some(high), EdgeKind::Rising) => high,
+        (Some(high), EdgeKind::Falling) => !high,
     }
 }
 
-fn find_next_edge(snap: &Snapshot, from: u64, mask: u64, kind: EdgeKind) -> Option<u64> {
-    let t1 = snap.next_change(mask, from)?;
-    if matches_edge(snap, t1, mask, kind) {
+fn find_next_edge(t: &Timeline, from: u64, ch: u8, kind: EdgeKind) -> Option<u64> {
+    let t1 = t.next_change(ch, from)?;
+    if matches_edge(t, t1, ch, kind) {
         return Some(t1);
     }
-    let t2 = snap.next_change(mask, t1)?;
-    if matches_edge(snap, t2, mask, kind) {
-        Some(t2)
-    } else {
-        None
-    }
+    t.next_change(ch, t1).filter(|&t2| matches_edge(t, t2, ch, kind))
 }
 
-fn find_prev_edge(snap: &Snapshot, from: u64, mask: u64, kind: EdgeKind) -> Option<u64> {
-    if from == 0 || snap.len < 2 {
+fn find_prev_edge(t: &Timeline, from: u64, ch: u8, kind: EdgeKind) -> Option<u64> {
+    if from == 0 || t.len() < 2 {
         return None;
     }
-    let t1 = snap.prev_change(mask, from)?;
-    if matches_edge(snap, t1, mask, kind) {
+    let t1 = t.prev_change(ch, from)?;
+    if matches_edge(t, t1, ch, kind) {
         return Some(t1);
     }
     if t1 <= 1 {
         return None;
     }
-    let t2 = snap.prev_change(mask, t1 - 1)?;
-    if matches_edge(snap, t2, mask, kind) {
-        Some(t2)
-    } else {
-        None
-    }
+    t.prev_change(ch, t1 - 1).filter(|&t2| matches_edge(t, t2, ch, kind))
 }
 
 fn percentile_sorted(sorted: &[f64], q: f64) -> f64 {
@@ -293,20 +285,23 @@ pub fn evaluate_timing_contracts(
     start_sample: Option<u64>,
     end_sample: Option<u64>,
 ) -> Vec<TimingContractResult> {
-    rules
-        .iter()
-        .map(|rule| evaluate_one(snap, rule, start_sample, end_sample))
-        .collect()
+    evaluate_on(&Timeline::single(snap.clone()), rules, start_sample, end_sample)
+}
+
+/// Like `evaluate_timing_contracts`; the channels of a rule may belong to different devices.
+pub fn evaluate_on(t: &Timeline, rules: &[TimingContractRule], start_sample: Option<u64>, end_sample: Option<u64>) -> Vec<TimingContractResult> {
+    rules.iter().map(|rule| evaluate_one(t, rule, start_sample, end_sample)).collect()
 }
 
 fn evaluate_one(
-    snap: &Snapshot,
+    t: &Timeline,
     rule: &TimingContractRule,
     start_sample: Option<u64>,
     end_sample: Option<u64>,
 ) -> TimingContractResult {
-    let rate = snap.meta.samplerate;
-    let quantum_ns = if rate > 0 { 1e9 / rate as f64 } else { 0.0 };
+    let rate = t.samplerate;
+    let channels: Vec<u8> = [rule.source_ch, rule.target_ch].into_iter().chain(rule.qualifier_ch).collect();
+    let quantum_ns = if rate > 0 { 1e9 / t.slowest_rate(&channels).max(1) as f64 } else { 0.0 };
 
     let (min_ns, min_bad) = sanitize_bound(rule.min_ns);
     let (max_ns, max_bad) = sanitize_bound(rule.max_ns);
@@ -324,15 +319,15 @@ fn evaluate_one(
         );
     }
 
-    let ch_cap = snap.meta.channels.min(MAX_CHANNELS) as u8;
-    if rule.source_ch >= ch_cap || rule.target_ch >= ch_cap {
+    let missing = |ch: u8| t.channel(ch).is_none();
+    if missing(rule.source_ch) || missing(rule.target_ch) {
         return empty_result(
             rule,
             quantum_ns,
             Some("Source or target channel out of range for capture.".into()),
         );
     }
-    if rule.qualifier_ch.is_some_and(|q| q >= ch_cap) {
+    if rule.qualifier_ch.is_some_and(missing) {
         return empty_result(
             rule,
             quantum_ns,
@@ -340,19 +335,16 @@ fn evaluate_one(
         );
     }
 
-    let hi = end_sample.unwrap_or(snap.len).min(snap.len);
-    let lo = start_sample.unwrap_or(0);
-    if snap.len < 2 || lo >= hi {
+    // An edge without a partner tells nothing where the partner's device didn't record.
+    let (from, to) = t.common_range(&channels);
+    let hi = end_sample.unwrap_or(to).min(to);
+    let lo = start_sample.unwrap_or(0).max(from);
+    if t.len() < 2 || lo >= hi {
         return empty_result(rule, quantum_ns, static_warning);
     }
 
-    let src_mask = channel_mask(rule.source_ch);
-    let dst_mask = channel_mask(rule.target_ch);
-    let qual_mask = rule.qualifier_ch.map(channel_mask);
-    let qual_ok = |v: u64| -> bool {
-        rule.qualifier_ch
-            .map_or(true, |q| ((v >> q) & 1 != 0) == rule.qualifier_high)
-    };
+    let (src, dst) = (rule.source_ch, rule.target_ch);
+    let qual_ok = |pos: u64| rule.qualifier_ch.map_or(true, |q| t.level(q, pos) == Some(rule.qualifier_high));
     let delta_ns = |a: u64, b: u64| -> f64 { (a.abs_diff(b) as f64) * 1e9 / rate as f64 };
 
     let mut total_pairs = 0u64;
@@ -378,19 +370,18 @@ fn evaluate_one(
     };
 
     let mut pos = lo.saturating_sub(1);
-    while let Some(e) = snap.next_change(src_mask, pos) {
+    while let Some(e) = t.next_change(src, pos) {
         if e >= hi {
             break;
         }
         pos = e;
-        let cur = snap.get(e);
-        let is_rising = (cur & src_mask) != 0;
+        let is_rising = t.level(src, e) == Some(true);
         let edge_match = match rule.source_edge {
             EdgeKind::Rising => is_rising,
             EdgeKind::Falling => !is_rising,
             EdgeKind::Any => true,
         };
-        if !edge_match || !qual_ok(cur) {
+        if !edge_match || !qual_ok(e) {
             continue;
         }
 
@@ -403,19 +394,19 @@ fn evaluate_one(
         let target_opt = match rule.search {
             TargetSearch::Next => {
                 let mut cand = if rule.source_ch != rule.target_ch
-                    && matches_edge(snap, e, dst_mask, rule.target_edge)
+                    && matches_edge(t, e, dst, rule.target_edge)
                 {
                     Some(e)
                 } else {
-                    find_next_edge(snap, e, dst_mask, rule.target_edge)
+                    find_next_edge(t, e, dst, rule.target_edge)
                 };
                 if let (Some(d), Some(to)) = (cand, timeout_ns) {
                     if delta_ns(e, d) > to {
                         cand = None;
                     }
                 }
-                if let Some(qm) = qual_mask {
-                    if let Some(qe) = snap.next_change(qm, e) {
+                if let Some(q) = rule.qualifier_ch {
+                    if let Some(qe) = t.next_change(q, e) {
                         if cand.is_none() || cand.is_some_and(|d| qe < d) {
                             if timeout_ns.is_some_and(|to| delta_ns(e, qe) > to) {
                                 unpaired += 1;
@@ -448,8 +439,8 @@ fn evaluate_one(
                     );
                     continue;
                 };
-                if let Some(next_src) = find_next_edge(snap, e, src_mask, rule.source_edge) {
-                    if qual_ok(snap.get(next_src))
+                if let Some(next_src) = find_next_edge(t, e, src, rule.source_edge) {
+                    if qual_ok(next_src)
                         && (next_src < d || (rule.source_ch != rule.target_ch && next_src == d))
                     {
                         unpaired += 1;
@@ -470,19 +461,19 @@ fn evaluate_one(
             }
             TargetSearch::Prev => {
                 let mut cand = if rule.source_ch != rule.target_ch
-                    && matches_edge(snap, e, dst_mask, rule.target_edge)
+                    && matches_edge(t, e, dst, rule.target_edge)
                 {
                     Some(e)
                 } else {
-                    find_prev_edge(snap, e.saturating_sub(1), dst_mask, rule.target_edge)
+                    find_prev_edge(t, e.saturating_sub(1), dst, rule.target_edge)
                 };
                 if let (Some(d), Some(to)) = (cand, timeout_ns) {
                     if delta_ns(d, e) > to {
                         cand = None;
                     }
                 }
-                if let Some(qm) = qual_mask {
-                    if let Some(qs) = snap.prev_change(qm, e) {
+                if let Some(q) = rule.qualifier_ch {
+                    if let Some(qs) = t.prev_change(q, e) {
                         if cand.is_none() || cand.is_some_and(|d| qs > d) {
                             if timeout_ns.is_some_and(|to| delta_ns(qs, e) > to) {
                                 unpaired += 1;
@@ -515,7 +506,7 @@ fn evaluate_one(
                     );
                     continue;
                 };
-                if let Some(prev_src) = find_prev_edge(snap, e.saturating_sub(1), src_mask, rule.source_edge) {
+                if let Some(prev_src) = find_prev_edge(t, e.saturating_sub(1), src, rule.source_edge) {
                     if prev_src > d || (rule.source_ch != rule.target_ch && prev_src == d) {
                         unpaired += 1;
                         push_violation(
@@ -655,6 +646,7 @@ fn evaluate_one(
         unpaired,
         quantum_ns,
         quantization_warning,
+        across_devices: across_devices(rule),
         min_ns: res_min,
         p5_ns: res_p5,
         median_ns: res_med,
@@ -668,16 +660,15 @@ fn evaluate_one(
     }
 }
 
-fn estimate_half_period_ns(snap: &Snapshot, clk_ch: u8) -> Option<f64> {
-    let rate = snap.meta.samplerate;
-    if rate == 0 || snap.len < 2 || clk_ch as usize >= snap.meta.channels.min(MAX_CHANNELS) {
+fn estimate_half_period_ns(t: &Timeline, clk_ch: u8) -> Option<f64> {
+    let rate = t.samplerate;
+    if rate == 0 || t.len() < 2 {
         return None;
     }
-    let mask = channel_mask(clk_ch);
     let mut pos = 0u64;
     let mut edges = Vec::with_capacity(64);
     while edges.len() < 64 {
-        let Some(e) = snap.next_change(mask, pos) else { break };
+        let Some(e) = t.next_change(clk_ch, pos) else { break };
         edges.push(e);
         pos = e;
     }
@@ -690,10 +681,11 @@ fn estimate_half_period_ns(snap: &Snapshot, clk_ch: u8) -> Option<f64> {
     Some(half as f64 * 1e9 / rate as f64)
 }
 
-pub fn suggest_timing_contracts(
-    snap: &Snapshot,
-    decoders: &[(u32, DecoderConfig)],
-) -> Vec<TimingContractRule> {
+pub fn suggest_timing_contracts(snap: &Snapshot, decoders: &[(u32, DecoderConfig)]) -> Vec<TimingContractRule> {
+    suggest_on(&Timeline::single(snap.clone()), decoders)
+}
+
+pub fn suggest_on(t: &Timeline, decoders: &[(u32, DecoderConfig)]) -> Vec<TimingContractRule> {
     let mut sorted: Vec<&(u32, DecoderConfig)> = decoders.iter().collect();
     sorted.sort_by_key(|(id, _)| *id);
 
@@ -706,7 +698,7 @@ pub fn suggest_timing_contracts(
                 } else {
                     EdgeKind::Falling
                 };
-                let half = estimate_half_period_ns(snap, c.clk);
+                let half = estimate_half_period_ns(t, c.clk);
                 let data_min = half.map_or(100.0, |h| (h * 0.4).clamp(20.0, 250.0)).round();
                 let data_to = half.map_or(2000.0, |h| (h * 8.0).max(2000.0)).round();
                 let qual_ch = c.cs;
@@ -794,7 +786,7 @@ pub fn suggest_timing_contracts(
                 }
             }
             DecoderConfig::I2c(c) => {
-                let half = estimate_half_period_ns(snap, c.scl);
+                let half = estimate_half_period_ns(t, c.scl);
                 let sda_min = half
                     .map_or(100.0, |h| if h > 1000.0 { 100.0 } else { (h * 0.16).clamp(50.0, 250.0) })
                     .round();
@@ -851,7 +843,7 @@ pub fn suggest_timing_contracts(
                         ClkEdge::Falling => EdgeKind::Falling,
                         ClkEdge::Both => EdgeKind::Any,
                     };
-                    let half = estimate_half_period_ns(snap, clk);
+                    let half = estimate_half_period_ns(t, clk);
                     let par_min = half.map_or(100.0, |h| (h * 0.3).clamp(20.0, 250.0)).round();
                     let par_to = half.map_or(5000.0, |h| (h * 16.0).max(5000.0)).round();
                     let qual_ch = c.enable;
@@ -859,7 +851,7 @@ pub fn suggest_timing_contracts(
 
                     let mut seen_ch = Vec::new();
                     for &ch in &c.channels {
-                        if ch as usize >= MAX_CHANNELS || seen_ch.contains(&ch) {
+                        if t.part(split_channel(ch).0).is_none() || seen_ch.contains(&ch) {
                             continue;
                         }
                         seen_ch.push(ch);

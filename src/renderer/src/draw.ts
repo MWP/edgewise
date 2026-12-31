@@ -103,7 +103,8 @@ export interface Frame {
   highlight: Highlight | null
   burst: Burst | null
   marquee?: Marquee | null
-  ghostWave?: WaveData | null
+  /** Reference samples per device, in the device's own channel bits. */
+  ghosts?: (WaveData | null)[]
   ghostBounds?: { startSample: number; endSample: number } | null
   diffSpans?: DiffSpanOverlay[] | null
   diffT0CurS?: number
@@ -251,15 +252,17 @@ export function drawFrame(ctx: CanvasRenderingContext2D, w: number, h: number, d
     if (a > from) ctx.fillRect(from, r.y, a - from, r.h)
     if (b < to) ctx.fillRect(b, r.y, to - b, r.h)
   }
-  const ghostView = f.ghostWave && f.ghostWave.length >= 2 ? toWaveView(f.ghostWave) : null
+  const ghostViews = (f.ghosts ?? []).map((g) => (g && g.length >= 2 ? toWaveView(g) : null))
 
   for (let rowIdx = 0; rowIdx < f.rows.length; rowIdx++) {
     const r = f.rows[rowIdx]
     if (r.y + r.h < visTop || r.y > visBot) continue
     if (r.kind === 'channel') {
       const traceColor = adaptTraceColor(r.ch.color, theme.mode)
-      if (ghostView) drawGhostChannel(ctx, dpr, r.ch.index, traceColor, r.y, r.h, f, ghostView, theme)
       const device = channelDevice(r.ch.index)
+      const ghost = f.ghosts?.[device]
+      const ghostView = ghostViews[device]
+      if (ghost && ghostView) drawGhostChannel(ctx, dpr, ownChannel(r.ch.index), traceColor, r.y, r.h, f, ghost, ghostView, theme)
       const { frame, wave } = ownFrame(device)
       shadeUnrecorded(device, r)
       if (wave) drawChannel(ctx, dpr, ownChannel(r.ch.index), traceColor, r.y, r.h, frame, wave, theme)
@@ -558,11 +561,11 @@ function drawGhostChannel(
   y: number,
   h: number,
   f: Frame,
+  data: WaveData,
   gv: WaveView,
   theme: CanvasTheme
 ) {
-  const data = f.ghostWave
-  if (!data || data.length < 2 || ch < 0 || ch >= gv.maxCh) return
+  if (data.length < 2 || ch < 0 || ch >= gv.maxCh) return
   const cols = data.length >>> 1
   const colW = 1 / dpr
   const hi = y + 9

@@ -11,9 +11,7 @@ use crate::decoders::{self, Annotation, DecoderConfig, FilteredPage, ProtocolFra
 use crate::devices;
 #[cfg(feature = "hardware")]
 use crate::devices::sigrok;
-use crate::diff::{
-    self, CaptureDiffReport, DiffAnchor, ReferenceCapture, ReferenceDecoder, ReferenceSummary,
-};
+use crate::diff::{self, CaptureDiffReport, DiffAnchor, ReferenceCapture, ReferenceDecoder, ReferenceSummary, Reference};
 use crate::pipeline::{self, PipelineSpec, PipelineTraceReport};
 use crate::session::{EdgewiseSession, SegmentRuleMode};
 use crate::sim::{self, BusFormat, BusSpan, SimInspectResult, SimulationData, SimulationMeta, StateSpan};
@@ -226,6 +224,16 @@ impl Recorded {
     }
 }
 
+/// The names of a device's own channels, from a list indexed by channel number of the whole capture.
+fn device_names(names: &[String], device: usize, part: &timeline::Part) -> Vec<String> {
+    (0..part.snap.meta.channels.min(MAX_CHANNELS))
+        .map(|c| {
+            let name = names.get(device * MAX_CHANNELS + c).map(|n| n.trim()).filter(|n| !n.is_empty());
+            name.map_or_else(|| format!("D{c}"), String::from)
+        })
+        .collect()
+}
+
 fn is_active(state: &AcqState) -> bool {
     matches!(state, AcqState::Starting | AcqState::Waiting | AcqState::Running)
 }
@@ -319,7 +327,7 @@ pub struct Engine {
     decoders: Mutex<HashMap<u32, Decoder>>,
     next_decoder: AtomicU64,
     decode_gen: Arc<AtomicU64>,
-    reference: Mutex<Option<ReferenceCapture>>,
+    reference: Mutex<Option<Reference>>,
     sim: Mutex<Option<Arc<SimulationData>>>,
 }
 
@@ -1163,11 +1171,33 @@ impl Engine {
     }
 
     pub fn auto_detect(&self) -> AutoDetectResult {
-        analyze::auto_detect(&self.snapshot())
+        self.auto_detect_with_names(&[])
     }
 
     pub fn auto_detect_with_names(&self, names: &[String]) -> AutoDetectResult {
-        analyze::auto_detect_with_names(&self.snapshot(), names)
+        let t = self.timeline();
+        if t.parts.len() == 1 {
+            return analyze::auto_detect_with_names(&t.parts[0].snap, names);
+        }
+        let mut out = AutoDetectResult { channels: vec![], protocols: vec![] };
+        for (device, p) in t.parts.iter().enumerate() {
+            let own = |c: u8| timeline::join_channel(device, c);
+            let place = |cfg: &DecoderConfig| diff::remap_channels_with(cfg, &|c| Some(own(c))).unwrap_or_else(|| cfg.clone());
+            let mut one = analyze::auto_detect_with_names(&p.snap, &device_names(names, device, p));
+            one.channels.iter_mut().for_each(|c| c.channel = own(c.channel));
+            for d in &mut one.protocols {
+                d.detail = format!("{} · {}", p.name, d.detail);
+                d.channels.iter_mut().for_each(|c| *c = own(*c));
+                d.suggested_names.iter_mut().for_each(|n| n.channel = own(n.channel));
+                d.config = place(&d.config);
+                for s in &mut d.suggested_stacks {
+                    s.configs.iter_mut().for_each(|c| *c = place(c));
+                }
+            }
+            out.channels.extend(one.channels);
+            out.protocols.extend(one.protocols);
+        }
+        out
     }
 
     pub fn detect_uart_baud(&self, channel: u8, invert: bool) -> Option<f64> {
@@ -1221,14 +1251,59 @@ impl Engine {
 
     // ---- capture diff (Golden vs. Suspect) ----
 
+    /// Every device with its own channel names, and decoders in its own channel numbers and samples.
+    fn current_devices<'a>(&self, t: &'a Timeline, names: &[String]) -> Vec<diff::CurrentDevice<'a>> {
+        let mut out: Vec<diff::CurrentDevice> = t
+            .parts
+            .iter()
+            .enumerate()
+            .map(|(d, part)| diff::CurrentDevice { part, channels: device_names(names, d, part), decoders: vec![] })
+            .collect();
+        for mut dec in self.snapshot_reference_decoders(&[]) {
+            let Some(c) = out.get_mut(self.decoder_device(dec.id)) else { continue };
+            if let Ok(Some((_, cfg))) = diff::on_device(&dec.config) {
+                dec.config = cfg;
+            }
+            dec.label = diff::decoder_label(&dec.config, &c.channels);
+            c.decoders.push(dec);
+        }
+        out
+    }
+
     pub fn pin_reference(&self, marker_a: Option<u64>, channel_names: Vec<String>) -> Result<ReferenceSummary, String> {
         if self.recording() {
             return Err("Stop capture before pinning Golden Reference".into());
         }
-        let snap = self.snapshot();
-        if snap.len == 0 {
+        let t = self.timeline();
+        if t.is_empty() {
             return Err("No capture samples to pin as Golden Reference".into());
         }
+        if t.parts.len() > 1 {
+            let label = format!("Capture #{}", self.capture_id.load(Ordering::Relaxed));
+            let devices = self
+                .current_devices(&t, &channel_names)
+                .into_iter()
+                .map(|c| diff::ReferenceDevice {
+                    name: c.part.name.clone(),
+                    at: c.part.at,
+                    cap: ReferenceCapture {
+                        capture: Arc::new(diff::freeze_snapshot(&c.part.snap)),
+                        samplerate: c.part.snap.meta.samplerate,
+                        trigger: c.part.snap.meta.trigger,
+                        marker_a: None,
+                        channels: c.channels,
+                        decoders: c.decoders,
+                        source_label: label.clone(),
+                        from_file: false,
+                    },
+                })
+                .collect();
+            let reference = Reference { devices, samplerate: t.samplerate, trigger: t.trigger, marker_a: marker_a.filter(|&m| m < t.len()) };
+            let summary = reference.summary();
+            *self.reference.lock() = Some(reference);
+            return Ok(summary);
+        }
+        let snap = t.parts[0].snap.clone();
         let ch_count = snap.meta.channels.min(MAX_CHANNELS);
         let channels: Vec<String> = (0..ch_count)
             .map(|i| {
@@ -1254,7 +1329,7 @@ impl Engine {
             from_file: false,
         };
         let summary = diff::build_summary(&ref_cap);
-        *self.reference.lock() = Some(ref_cap);
+        *self.reference.lock() = Some(Reference::single(ref_cap));
         Ok(summary)
     }
 
@@ -1298,7 +1373,7 @@ impl Engine {
             from_file: true,
         };
         let summary = diff::build_summary(&ref_cap);
-        *self.reference.lock() = Some(ref_cap);
+        *self.reference.lock() = Some(Reference::single(ref_cap));
         Ok(summary)
     }
 
@@ -1335,7 +1410,7 @@ impl Engine {
             from_file: true,
         };
         let summary = diff::build_summary(&ref_cap);
-        *self.reference.lock() = Some(ref_cap);
+        *self.reference.lock() = Some(Reference::single(ref_cap));
         Ok(summary)
     }
 
@@ -1344,7 +1419,7 @@ impl Engine {
     }
 
     pub fn reference_status(&self) -> Option<ReferenceSummary> {
-        self.reference.lock().as_ref().map(diff::build_summary)
+        self.reference.lock().as_ref().map(Reference::summary)
     }
 
     pub fn reference_render(
@@ -1355,12 +1430,17 @@ impl Engine {
         anchor: DiffAnchor,
         cur_marker_a: Option<u64>,
         cur_channels: Vec<String>,
+        device: usize,
     ) -> Option<Vec<u64>> {
-        let ref_cap = self.reference.lock().clone()?;
-        let cur_snap = self.snapshot();
+        let reference = self.reference.lock().clone()?;
+        let t = self.timeline();
+        if t.parts.len() > 1 || reference.devices.len() > 1 {
+            let cur = self.current_devices(&t, &cur_channels);
+            return diff::render_joint_reference(&reference, &t, &cur, device, start_s, spp_s, width as usize, anchor, cur_marker_a);
+        }
         diff::render_reference(
-            &ref_cap,
-            &cur_snap,
+            &reference.devices[0].cap,
+            &t.parts[0].snap,
             start_s,
             spp_s,
             width as usize,
@@ -1378,16 +1458,20 @@ impl Engine {
         cur_channels: Vec<String>,
         per_burst_resync: bool,
     ) -> Result<CaptureDiffReport, String> {
-        let ref_cap = self
+        let reference = self
             .reference
             .lock()
             .clone()
             .ok_or_else(|| "No Golden Reference set".to_string())?;
-        let cur_snap = self.snapshot();
+        let t = self.timeline();
+        if t.parts.len() > 1 || reference.devices.len() > 1 {
+            let cur = self.current_devices(&t, &cur_channels);
+            return diff::compute_joint_diff(&reference, &t, &cur, anchor, cur_marker_a, tol_ns, per_burst_resync);
+        }
         let cur_decoders = self.snapshot_reference_decoders(&cur_channels);
         diff::compute_diff(
-            &ref_cap,
-            &cur_snap,
+            &reference.devices[0].cap,
+            &t.parts[0].snap,
             &cur_decoders,
             anchor,
             cur_marker_a,
@@ -1406,7 +1490,7 @@ impl Engine {
             .iter()
             .filter_map(|(&id, d)| Some((id, d.source.native()?.clone())))
             .collect();
-        contracts::suggest_timing_contracts(&self.snapshot(), &decs)
+        contracts::suggest_on(&self.timeline(), &decs)
     }
 
     pub fn evaluate_timing_contracts(
@@ -1415,8 +1499,7 @@ impl Engine {
         start_sample: Option<u64>,
         end_sample: Option<u64>,
     ) -> Vec<TimingContractResult> {
-        let snap = self.snapshot();
-        contracts::evaluate_timing_contracts(&snap, &rules, start_sample, end_sample)
+        contracts::evaluate_on(&self.timeline(), &rules, start_sample, end_sample)
     }
 
     // ---- bus pipeline tracer (Cross-Protocol Causality & End-to-End Latency) ----
@@ -1444,28 +1527,78 @@ impl Engine {
             .iter()
             .filter_map(|(&id, d)| Some((id, d.source.native()?.clone())))
             .collect();
-        pipeline::suggest_pipelines(&self.snapshot(), &decs, &channel_names)
+        pipeline::suggest_on(&self.timeline(), &decs, &channel_names)
     }
 
     pub fn trace_pipeline(&self, spec: PipelineSpec) -> PipelineTraceReport {
         let decoders = self.snapshot_decoder_configs_and_rows();
-        let snap = self.snapshot();
-        pipeline::trace_pipeline(&snap, &decoders, &spec)
+        let mut report = pipeline::trace_on(&self.timeline(), &decoders, &spec);
+        let mut devices = spec.stages.iter().map(|s| match &s.kind {
+            pipeline::StageKind::GpioEdge { channel, .. } => split_channel(*channel).0,
+            pipeline::StageKind::Decoder { decoder_id, .. } | pipeline::StageKind::PwmDutyShift { decoder_id, .. } => self.decoder_device(*decoder_id),
+        });
+        let first = devices.next();
+        report.across_devices = devices.any(|d| Some(d) != first);
+        report
+    }
+
+    /// Decoder results in the samples of the device they come from.
+    fn own_decoder_data(&self, device: usize) -> Vec<(u32, String, Vec<String>, Vec<Vec<Annotation>>)> {
+        let decs = self.decoders.lock();
+        let mut list: Vec<_> = decs
+            .iter()
+            .filter(|(&id, _)| Self::device_of(&decs, id) == device)
+            .map(|(&id, d)| (id, d.source.kind_name().to_string(), d.source.row_names(), d.rows.clone()))
+            .collect();
+        drop(decs);
+        list.sort_by_key(|x| x.0);
+        list.into_iter().map(|(id, name, rnames, rows)| (id, name, rnames, rows.read().clone())).collect()
     }
 
     pub fn find_anomalies(&self, channel_names: &[String], glitch_max_samples: u64, limit: usize) -> Vec<Anomaly> {
-        let dec_data: Vec<(u32, String, Vec<Vec<Annotation>>)> = self
-            .snapshot_decoder_data(None)
-            .into_iter()
-            .map(|(id, name, _, rows)| (id, name, rows))
-            .collect();
-        analyze::find_anomalies(&self.snapshot(), &dec_data, channel_names, glitch_max_samples, limit)
+        let t = self.timeline();
+        let mut out = Vec::new();
+        for (device, p) in t.parts.iter().enumerate() {
+            let decs: Vec<_> = self.own_decoder_data(device).into_iter().map(|(id, name, _, rows)| (id, name, rows)).collect();
+            let glitch = match glitch_max_samples {
+                0 => 0,
+                n => ((n as f64 / p.at.step).round() as u64).max(1),
+            };
+            let mut one = analyze::find_anomalies(&p.snap, &decs, &device_names(channel_names, device, p), glitch, limit);
+            p.at.place_spans(one.iter_mut().map(|a| (&mut a.start, &mut a.end)));
+            if t.parts.len() > 1 {
+                for a in &mut one {
+                    a.source = format!("{} · {}", p.name, a.source);
+                    a.channel = a.channel.map(|c| timeline::join_channel(device, c));
+                }
+            }
+            out.extend(one);
+        }
+        out.sort_by_key(|a| a.start);
+        out.truncate(limit);
+        out
     }
 
     pub fn diagnostic_report(&self, channel_names: &[String]) -> String {
-        let dec_data = self.snapshot_decoder_data(None);
+        let t = self.timeline();
         let gf = self.glitch_filter_samples.load(Ordering::Relaxed);
-        analyze::diagnostic_report(&self.snapshot(), channel_names, &dec_data, gf)
+        if t.parts.len() == 1 {
+            return analyze::diagnostic_report(&t.parts[0].snap, channel_names, &self.own_decoder_data(0), gf);
+        }
+        let st = self.status();
+        let mut md = format!("{}Times are on the common time axis, counted from the trigger if there is one.\n", analyze::REPORT_TITLE);
+        for ((device, p), d) in t.parts.iter().enumerate().zip(&st.devices) {
+            let place = match (d.clock, d.aligned) {
+                (true, _) => "sets the time axis".into(),
+                (_, true) => format!("lined up by hand: offset {:.6} ms, clock {:+.1} ppm", d.offset / t.samplerate.max(1) as f64 * 1e3, d.ppm),
+                _ => "placed by when its samples arrived, which can be off by milliseconds".to_string(),
+            };
+            let gf = if gf == 0 { 0 } else { (gf as f64 / p.at.step).round() as u64 };
+            let body = analyze::report_body(&p.snap, &device_names(channel_names, device, p), &self.own_decoder_data(device), gf, p.at.local(t.trigger.unwrap_or(0) as f64));
+            let body = body.replace("\n### ", "\n#### ").replace("\n## ", "\n### ");
+            md.push_str(&format!("\n## {}\n\n- **Time:** {place}\n{body}", p.name));
+        }
+        md
     }
 
     pub fn export_annotations(&self, decoder_id: Option<u32>, format: &str, path: &std::path::Path) -> Result<usize, String> {
@@ -2797,5 +2930,129 @@ $enddefinitions $end\n\
         assert!((slow().offset - both.offset - 40.0).abs() < 1e-6 && slow().ppm == both.ppm);
         e.reset_device_alignment(1).unwrap();
         assert_eq!((slow().aligned, slow().matched, slow().ppm), (false, 0, 0.0));
+    }
+
+    /// Two devices that see the same signals: 20 MHz, and 5 MHz 50 ppm slow with its start 3 ms later.
+    fn two_views() -> Engine {
+        let e = Engine::new();
+        e.start(together(vec![device(devices::demo::ID, "Fast", 20_000_000, 0.15), device(devices::demo::SECOND_ID, "Slow", 5_000_000, 0.15)])).unwrap();
+        wait_done(&e, Duration::from_secs(10));
+        // D5 goes high for 4 ms once per 20 ms.
+        let t = e.timeline();
+        let pulses = |ch: u8| {
+            let (mut p, mut v) = (0, vec![]);
+            while let Some(a) = t.next_change(ch, p) {
+                if t.level(ch, a) == Some(true) && t.next_change(ch, a).is_some_and(|b| b - a > 60_000) {
+                    v.push(a);
+                }
+                p = a;
+            }
+            v
+        };
+        let (a, b) = (pulses(5), pulses(69));
+        e.match_edges(69, b[1], 5, a[1], false).unwrap();
+        e.parts.lock()[1].ppm = devices::demo::SECOND_PPM;
+        let lined = e.status().devices[1].offset;
+        // Turning the clock moves everything but the first sample; match again.
+        let t = e.timeline();
+        let near = t.next_change(69, a[1].saturating_sub(2_000)).unwrap();
+        e.match_edges(69, near, 5, a[1], false).unwrap();
+        assert!((e.status().devices[1].offset - lined).abs() < 2_000.0);
+        e
+    }
+
+    #[test]
+    fn contracts_and_pipelines_measure_between_devices() {
+        let e = two_views();
+        let rule = |source_ch, target_ch, target_edge: &str| -> TimingContractRule {
+            serde_json::from_value(serde_json::json!({
+                "id": "r", "name": "r", "sourceCh": source_ch, "sourceEdge": "rising", "targetCh": target_ch, "targetEdge": target_edge, "search": "next"
+            }))
+            .unwrap()
+        };
+        // The duty cycle changes all the time, so all rules have to look at the same stretch.
+        let (lo, hi) = e.timeline().common_range(&[7, 71]);
+        // High time of the 10 kHz PWM on D7, seen as rising edge on one device and falling edge on the other.
+        let res = e.evaluate_timing_contracts(vec![rule(7, 7, "falling"), rule(7, 71, "falling"), rule(71, 7, "falling"), rule(7, 72, "falling")], Some(lo), Some(hi));
+        assert_eq!(res.iter().map(|r| r.across_devices).collect::<Vec<_>>(), [false, true, true, true]);
+        assert_eq!((res[0].quantum_ns, res[1].quantum_ns), (50.0, 200.0));
+        let own = res[0].median_ns.unwrap();
+        for r in &res[1..3] {
+            assert!(r.total_pairs > 1_000 && r.unpaired <= 2, "{} pairs, {} unpaired", r.total_pairs, r.unpaired);
+            assert!((r.median_ns.unwrap() - own).abs() <= 500.0, "{} against {own}", r.median_ns.unwrap());
+        }
+        assert!(res[3].quantization_warning.as_ref().unwrap().contains("out of range"));
+
+        let spec: PipelineSpec = serde_json::from_value(serde_json::json!({
+            "id": "p", "name": "p", "matchPolicy": "strictFifo",
+            "stages": [
+                { "id": "a", "label": "a", "kind": { "kind": "gpioEdge", "channel": 5, "edge": "rising" }, "minDelayUs": 0, "maxDelayUs": 0 },
+                { "id": "b", "label": "b", "kind": { "kind": "gpioEdge", "channel": 69, "edge": "falling" }, "minDelayUs": 0, "maxDelayUs": 5000 }
+            ]
+        }))
+        .unwrap();
+        let rep = e.trace_pipeline(spec);
+        assert!(rep.across_devices && rep.complete_count >= 5, "{:?}", rep.warning);
+        assert!(rep.traces.iter().any(|t| t.events.iter().any(|ev| ev.summary.starts_with("Slow D5"))));
+    }
+
+    #[test]
+    fn detection_issues_and_the_report_cover_every_device() {
+        let e = two_views();
+        let mut names = vec![String::new(); 72];
+        names[64] = "Console".into();
+        let found = e.auto_detect_with_names(&names);
+        assert_eq!(found.channels.len(), 16);
+        let uarts: Vec<_> = found.protocols.iter().filter(|p| p.kind == "uart").collect();
+        assert_eq!(uarts.iter().map(|p| p.channels.clone()).collect::<Vec<_>>(), [vec![0], vec![64]]);
+        assert!(uarts[1].detail.starts_with("Slow · ") && matches!(&uarts[1].config, DecoderConfig::Uart(c) if c.channel == 64));
+        let i2c = found.protocols.iter().filter(|p| p.kind == "i2c").nth(1).unwrap();
+        assert!(matches!(&i2c.config, DecoderConfig::I2c(c) if (c.scl, c.sda) == (65, 66) || (c.scl, c.sda) == (66, 65)));
+
+        let issues = e.find_anomalies(&names, 400, 10_000);
+        assert!(issues.windows(2).all(|w| w[0].start <= w[1].start));
+        let t = e.timeline();
+        let slow = issues.iter().find(|a| a.channel == Some(64)).expect("short pulses on the second UART");
+        assert!(slow.source == "Slow · Console" && t.change_at(64, slow.start).is_some());
+        assert!(issues.iter().any(|a| a.channel == Some(0)));
+
+        let md = e.diagnostic_report(&names);
+        assert_eq!(md.matches("\n### Signal Summary").count(), 2);
+        assert!(md.contains("\n## Fast\n\n- **Time:** sets the time axis") && md.contains("| D0 | Console |") && md.contains("lined up by hand"));
+    }
+
+    #[test]
+    fn diff_compares_each_device_with_its_own() {
+        let e = two_views();
+        let names = vec![String::new(); 72];
+        let sum = e.pin_reference(None, names.clone()).unwrap();
+        assert_eq!((sum.channels.len(), sum.channels[8].as_str(), sum.samplerate), (16, "Slow · D0", 20_000_000));
+        let rep = e.compute_diff(DiffAnchor::FirstEdge, None, 1.0, names.clone(), false).unwrap();
+        assert_eq!((rep.matched_channels.len(), rep.total_divergences), (16, 0));
+        assert_eq!((rep.matched_channels[8].cur_index, rep.matched_channels[8].ref_index), (64, 64));
+        assert!(rep.channel_summaries.iter().any(|c| c.cur_channel == 71 && c.matched_edges > 1_000));
+
+        // Moving a device moves its edges against the reference, and only its own.
+        let off = e.status().devices[1].offset;
+        e.set_device_offset(1, off + 200.0).unwrap();
+        let marker = e.status().lead + 500_000;
+        assert!(e.compute_diff(DiffAnchor::MarkerA, Some(marker), 1.0, names.clone(), false).unwrap_err().contains("Marker A"));
+        e.set_device_offset(1, off).unwrap();
+        e.pin_reference(Some(marker), names.clone()).unwrap();
+        e.set_device_offset(1, off + 200.0).unwrap();
+        let rep = e.compute_diff(DiffAnchor::MarkerA, Some(marker), 500.0, names.clone(), false).unwrap();
+        assert!(rep.divergence_spans.iter().all(|s| s.channel >= 64) && rep.total_divergences > 100);
+        let skew = rep.divergence_spans.iter().find_map(|s| s.skew_ns).unwrap();
+        assert!((skew.abs() - 10_000.0).abs() < 100.0, "{skew}");
+        // The ghost of the second device, in its own channel bits.
+        let start = marker as f64 / 20e6;
+        let ghost = e.reference_render(start, 1e-6, 200, DiffAnchor::MarkerA, Some(marker), names.clone(), 1).unwrap();
+        assert!(ghost.chunks(2).any(|c| c[0] & 0x80 != 0) && ghost.chunks(2).any(|c| c[0] & 0x80 == 0));
+
+        // A capture from one device against several: compared with the first.
+        e.start(demo_opts(1_000_000)).unwrap();
+        wait_done(&e, Duration::from_secs(5));
+        let rep = e.compute_diff(DiffAnchor::FirstEdge, None, 1.0, vec![], false).unwrap();
+        assert_eq!((rep.matched_channels.len(), rep.unmatched_ref_channels.len()), (8, 8));
     }
 }

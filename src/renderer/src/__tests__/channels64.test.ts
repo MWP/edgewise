@@ -80,7 +80,7 @@ describe('32- and 64-channel waveform rendering and layout', () => {
       hoverChannel: null,
       highlight: null,
       burst: null,
-      ghostWave: lod,
+      ghosts: [lod],
       ghostBounds: { startSample: 0, endSample: 1000 }
     }
 

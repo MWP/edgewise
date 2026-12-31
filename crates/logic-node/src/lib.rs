@@ -868,11 +868,12 @@ impl Engine {
         anchor: String,
         cur_marker_a: Option<f64>,
         cur_channels: Vec<String>,
+        device: Option<u32>,
     ) -> Result<Option<BigUint64Array>> {
         let anc = parse_anchor(&anchor)?;
         Ok(self
             .inner
-            .reference_render(start_s, spp_s, width, anc, opt_sample(cur_marker_a), cur_channels)
+            .reference_render(start_s, spp_s, width, anc, opt_sample(cur_marker_a), cur_channels, device.unwrap_or(0) as usize)
             .map(BigUint64Array::new))
     }
 

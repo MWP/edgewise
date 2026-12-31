@@ -349,7 +349,7 @@ describe('drawFrame Ghost Reference & divergence ribbons', () => {
       hoverChannel: null,
       highlight: null,
       burst: null,
-      ghostWave: new Uint16Array([0, 0, 1, 0, 1, 1, 0, 0]),
+      ghosts: [new Uint16Array([0, 0, 1, 0, 1, 1, 0, 0])],
       ghostBounds: { startSample: 0, endSample: 1000 },
       diffSpans: [
         { channel: 0, startS: 1e-6, endS: 2e-6, kind: 'skew', skewNs: 150 },

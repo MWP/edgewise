@@ -160,7 +160,8 @@ export function Waveform() {
     annKey: string
     anns: Map<string, Annotation[]>
     refKey: string
-    ghostWave: BigUint64Array | null
+    /** Reference samples per device. */
+    ghosts: (BigUint64Array | null)[]
     simStateKey: string
     scalarStates: Map<number, ScalarStateSpan[]>
     busKey: string
@@ -173,7 +174,7 @@ export function Waveform() {
     annKey: '',
     anns: new Map(),
     refKey: '',
-    ghostWave: null,
+    ghosts: [],
     simStateKey: '',
     scalarStates: new Map(),
     busKey: '',
@@ -257,16 +258,21 @@ export function Waveform() {
         ? null
         : refKey === c.refKey
           ? null
-          : engine
-              .referenceRender(
-                view.start / status.samplerate,
-                view.spp / dpr / status.samplerate,
-                cols,
-                diff.anchor,
-                primaryMarker !== null ? Math.round(primaryMarker) : null,
-                chNames
+          : Promise.all(
+              parts.map((_, device) =>
+                engine
+                  .referenceRender(
+                    view.start / status.samplerate,
+                    view.spp / dpr / status.samplerate,
+                    cols,
+                    diff.anchor,
+                    primaryMarker !== null ? Math.round(primaryMarker) : null,
+                    chNames,
+                    device
+                  )
+                  .catch(() => null)
               )
-              .catch(() => null)
+            )
 
       const simStatesPromise =
         simStateK === 'off'
@@ -333,10 +339,10 @@ export function Waveform() {
           c.annKey = annK
         }
         if (!refActive) {
-          c.ghostWave = null
+          c.ghosts = []
           c.refKey = 'off'
         } else if (refPromise !== null) {
-          c.ghostWave = nextRef
+          c.ghosts = nextRef ?? []
           c.refKey = refKey
         }
         if (simStateK === 'off') {
@@ -362,7 +368,7 @@ export function Waveform() {
         }
       } else {
         if (!refActive) {
-          c.ghostWave = null
+          c.ghosts = []
           c.refKey = 'off'
         }
         if (simStateK === 'off' && c.simStateKey !== 'off') {
@@ -423,7 +429,7 @@ export function Waveform() {
         highlight: hl,
         burst: burstRef.current,
         marquee: marqueeRef.current,
-        ghostWave: refActive ? c.ghostWave : null,
+        ghosts: refActive ? c.ghosts : undefined,
         ghostBounds,
         diffSpans: refActive && diff.report ? diff.report.divergenceSpans : null,
         diffT0CurS: diff.report?.t0CurS ?? 0,

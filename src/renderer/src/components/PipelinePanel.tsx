@@ -414,6 +414,11 @@ export function PipelinePanel() {
         </div>
       )}
 
+      {report?.acrossDevices && (
+        <div className="contracts-warn-banner" data-testid="pipeline-across-devices">
+          <span>Delays between devices are only as exact as their alignment (Align menu).</span>
+        </div>
+      )}
       {report?.warning && (
         <div className="contracts-warn-banner" data-testid="pipeline-warning">
           <AlertTriangle size={12} className="contracts-warn-icon" />
