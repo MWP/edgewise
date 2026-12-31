@@ -6,6 +6,7 @@ import type { ContractBracket, View } from './store'
 import { adaptTraceColor, DARK_CANVAS_THEME, getCanvasTheme, type CanvasTheme } from './theme'
 import {
   ANN,
+  type AnalogChannelMeta,
   type Annotation,
   type BusSpan,
   type CausalRowKey,
@@ -114,6 +115,8 @@ export interface Frame {
   scalarStates?: Map<number, ScalarStateSpan[]> | null
   busSpans?: Map<number, BusSpan[]> | null
   analogWaves?: Map<number, { kind: 'lod'; data: Float32Array; start: number; spp: number } | { kind: 'raw'; data: Float32Array; first: number }> | null
+  /** Range recorded so far per analog channel, for those without visible samples. */
+  analogMeta?: AnalogChannelMeta[]
   /** Fixed scales by unit; other analog channels scale to what is visible. */
   analogRanges?: Record<string, [number, number]>
   /** First edge chosen while lining up devices. */
@@ -275,8 +278,9 @@ export function drawFrame(ctx: CanvasRenderingContext2D, w: number, h: number, d
       const aw = f.analogWaves?.get(r.analog.index) ?? null
       const color = adaptTraceColor(r.analog.color, theme.mode)
       const device = analogDevice(r.analog.index)
+      const limits = f.analogMeta?.find((a) => a.index === r.analog.index)
       shadeUnrecorded(device, r)
-      drawAnalogTrack(ctx, w, dpr, r.y, r.h, r.analog.min, r.analog.max, f.analogRanges?.[r.analog.unit] ?? null, r.analog.unit, color, ownFrame(device).frame, aw, theme)
+      drawAnalogTrack(ctx, w, dpr, r.y, r.h, limits?.min ?? null, limits?.max ?? null, f.analogRanges?.[r.analog.unit] ?? null, r.analog.unit, color, ownFrame(device).frame, aw, theme)
     } else {
       const hl = f.highlight?.decoder === r.dec.id && f.highlight.row === r.row ? f.highlight : null
       drawAnnotations(ctx, w, r.y, r.h, f.annotations.get(annKey(r.dec.id, r.row)) ?? [], r.dec.color, x, hl, theme)
@@ -433,6 +437,49 @@ function drawSampleDots(ctx: CanvasRenderingContext2D, color: string, n: number,
   ctx.fill()
 }
 
+interface ColumnRuns {
+  high: number[]
+  low: number[]
+  /** Columns in which the signal changes. */
+  busy: number[]
+}
+
+/** Splits columns [from, to) into stretches that look alike, each as a start and an end. */
+function columnRuns({ words, wordsPerField: wpf }: WaveView, ch: number, from: number, to: number): ColumnRuns {
+  const runs: ColumnRuns = { high: [], low: [], busy: [] }
+  const firstOff = wpf === 2 ? (IS_LITTLE_ENDIAN ? (ch >= 32 ? 1 : 0) : ch >= 32 ? 0 : 1) : 0
+  const bit = 1 << (ch & 31)
+  const stride = wpf << 1
+  let cur: number[] | null = null
+  let start = from
+  for (let c = from; c < to; c++) {
+    const at = c * stride + firstOff
+    const high = words[at] & bit
+    const busy = (words[at + wpf] & bit) !== 0 || (c + 1 < to && (words[at + stride] & bit) !== high)
+    const kind = busy ? runs.busy : high !== 0 ? runs.high : runs.low
+    if (kind === cur) continue
+    cur?.push(start, c)
+    cur = kind
+    start = c
+  }
+  if (to > from) cur?.push(start, to)
+  return runs
+}
+
+function eachRun(runs: number[], draw: (from: number, to: number) => void) {
+  for (let i = 0; i < runs.length; i += 2) draw(runs[i], runs[i + 1])
+}
+
+/** Where a digital trace lies in its row, on whole device pixels. */
+function traceEdges(y: number, h: number, dpr: number, scrollY: number, width: number) {
+  const offset = RULER_H - scrollY
+  const snap = (v: number) => Math.round((v + offset) * dpr) / dpr - offset
+  const line = Math.max(1, Math.round(width * dpr)) / dpr
+  const hi = snap(y + 9)
+  const lo = snap(y + h - 9)
+  return { hi, lo, line, hiTop: snap(hi - line / 2), loTop: snap(lo - line / 2) }
+}
+
 function drawChannel(
   ctx: CanvasRenderingContext2D,
   dpr: number,
@@ -497,60 +544,19 @@ function drawChannel(
     return
   }
 
-  // Level-of-detail: one column per device pixel.
+  // Zoomed out: one column per device pixel.
   const cols = wave.data.length >>> 1
-  const colW = 1 / dpr
   const firstCol = Math.max(0, Math.floor((-f.view.start / f.view.spp) * dpr))
   const lastCol = Math.min(cols, Math.ceil(((f.samples - f.view.start) / f.view.spp) * dpr))
-  if (lastCol <= firstCol) return
-
-  const stride = wpf << 1
-  const firstOff = wordOff
-  const maskOff = wpf + wordOff
-
-  // Soft fill under high runs.
+  const runs = columnRuns(wv, ch, firstCol, lastCol)
+  const px = traceEdges(y, h, dpr, f.scrollY, 1.5)
+  const colW = 1 / dpr
   ctx.fillStyle = hexA(color, theme.traceFillAlpha)
-  let runStart = -1
-  for (let c = firstCol; c <= lastCol; c++) {
-    const high = c < lastCol && (words[c * stride + firstOff] & bit) !== 0
-    if (high && runStart < 0) runStart = c
-    if (!high && runStart >= 0) {
-      ctx.fillRect(runStart * colW, hi, (c - runStart) * colW, lo - hi)
-      runStart = -1
-    }
-  }
-
-  // Digital trace polyline.
-  ctx.beginPath()
-  let prevY = (words[firstCol * stride + firstOff] & bit) !== 0 ? hi : lo
-  ctx.moveTo(firstCol * colW, prevY)
-  let hasBusy = false
-  for (let c = firstCol; c < lastCol; c++) {
-    const base = c * stride
-    const yy = (words[base + firstOff] & bit) !== 0 ? hi : lo
-    if (yy !== prevY) {
-      ctx.lineTo(c * colW, prevY)
-      ctx.lineTo(c * colW, yy)
-      prevY = yy
-    }
-    if ((words[base + maskOff] & bit) !== 0) hasBusy = true
-  }
-  ctx.lineTo(lastCol * colW, prevY)
-  ctx.stroke()
-
-  // Columns with toggles inside: merge adjacent busy columns into horizontal fill runs.
-  if (hasBusy) {
-    ctx.fillStyle = color
-    let bStart = -1
-    for (let c = firstCol; c <= lastCol; c++) {
-      const tog = c < lastCol && (words[c * stride + maskOff] & bit) !== 0
-      if (tog && bStart < 0) bStart = c
-      if (!tog && bStart >= 0) {
-        ctx.fillRect(bStart * colW, hi, (c - bStart) * colW, lo - hi)
-        bStart = -1
-      }
-    }
-  }
+  eachRun(runs.high, (a, b) => ctx.fillRect(a * colW, px.hi, (b - a) * colW, px.lo - px.hi))
+  ctx.fillStyle = color
+  eachRun(runs.high, (a, b) => ctx.fillRect(a * colW, px.hiTop, (b - a) * colW, px.line))
+  eachRun(runs.low, (a, b) => ctx.fillRect(a * colW, px.loTop, (b - a) * colW, px.line))
+  eachRun(runs.busy, (a, b) => ctx.fillRect(a * colW, px.hiTop, Math.max((b - a) * colW, px.line), px.loTop + px.line - px.hiTop))
 }
 
 function drawGhostChannel(
@@ -568,16 +574,6 @@ function drawGhostChannel(
   if (data.length < 2 || ch < 0 || ch >= gv.maxCh) return
   const cols = data.length >>> 1
   const colW = 1 / dpr
-  const hi = y + 9
-  const lo = y + h - 9
-  const words = gv.words
-  const wpf = gv.wordsPerField
-  const wordOff = wpf === 2 ? (IS_LITTLE_ENDIAN ? (ch >= 32 ? 1 : 0) : ch >= 32 ? 0 : 1) : 0
-  const stride = wpf << 1
-  const firstOff = wordOff
-  const maskOff = wpf + wordOff
-  const bit = 1 << (ch & 31)
-
   const firstCol = f.ghostBounds
     ? Math.max(0, Math.floor(((f.ghostBounds.startSample - f.view.start) / f.view.spp) * dpr))
     : 0
@@ -585,53 +581,28 @@ function drawGhostChannel(
     ? Math.min(cols, Math.ceil(((f.ghostBounds.endSample - f.view.start) / f.view.spp) * dpr))
     : cols
   if (lastCol <= firstCol) return
+  const runs = columnRuns(gv, ch, firstCol, lastCol)
+  const px = traceEdges(y, h, dpr, f.scrollY, 1.25)
 
   ctx.fillStyle = hexA(color, theme.ghostFillAlpha)
-  let runStart = -1
-  for (let c = firstCol; c <= lastCol; c++) {
-    const high = c < lastCol && (words[c * stride + firstOff] & bit) !== 0
-    if (high && runStart < 0) runStart = c
-    if (!high && runStart >= 0) {
-      ctx.fillRect(runStart * colW, hi, (c - runStart) * colW, lo - hi)
-      runStart = -1
-    }
-  }
+  eachRun(runs.high, (a, b) => ctx.fillRect(a * colW, px.hi, (b - a) * colW, px.lo - px.hi))
 
+  // Flat stretches are dashed where there is room for a dash.
   ctx.save()
   ctx.setLineDash([4, 3])
-  ctx.lineWidth = 1.25
-  ctx.strokeStyle = hexA(color, theme.ghostStrokeAlpha)
-  ctx.lineJoin = 'miter'
+  ctx.lineWidth = px.line
+  ctx.strokeStyle = ctx.fillStyle = hexA(color, theme.ghostStrokeAlpha)
   ctx.beginPath()
-  let prevY = (words[firstCol * stride + firstOff] & bit) !== 0 ? hi : lo
-  ctx.moveTo(firstCol * colW, prevY)
-  let hasBusy = false
-  for (let c = firstCol; c < lastCol; c++) {
-    const base = c * stride
-    const yy = (words[base + firstOff] & bit) !== 0 ? hi : lo
-    if (yy !== prevY) {
-      ctx.lineTo(c * colW, prevY)
-      ctx.lineTo(c * colW, yy)
-      prevY = yy
-    }
-    if ((words[base + maskOff] & bit) !== 0) hasBusy = true
+  const level = (top: number) => (a: number, b: number) => {
+    if ((b - a) * colW < 7) return ctx.fillRect(a * colW, top, (b - a) * colW, px.line)
+    ctx.moveTo(a * colW, top + px.line / 2)
+    ctx.lineTo(b * colW, top + px.line / 2)
   }
-  ctx.lineTo(lastCol * colW, prevY)
+  eachRun(runs.high, level(px.hiTop))
+  eachRun(runs.low, level(px.loTop))
   ctx.stroke()
   ctx.setLineDash([])
-
-  if (hasBusy) {
-    ctx.fillStyle = hexA(color, 0.25)
-    let bStart = -1
-    for (let c = firstCol; c <= lastCol; c++) {
-      const tog = c < lastCol && (words[c * stride + maskOff] & bit) !== 0
-      if (tog && bStart < 0) bStart = c
-      if (!tog && bStart >= 0) {
-        ctx.fillRect(bStart * colW, hi, (c - bStart) * colW, lo - hi)
-        bStart = -1
-      }
-    }
-  }
+  eachRun(runs.busy, (a, b) => ctx.fillRect(a * colW, px.hiTop, Math.max((b - a) * colW, px.line), px.loTop + px.line - px.hiTop))
   ctx.restore()
 }
 
@@ -956,6 +927,46 @@ export function analogRange(metaMin: number | null, metaMax: number | null, aw: 
   return [vmin - margin, vmax + margin]
 }
 
+/**
+ * Draws the min/max band and the middle line of a zoomed-out analog trace, one column per device
+ * pixel. Bars instead of a long line: smoothing a line with a corner per pixel is slow.
+ */
+function drawAnalogColumns(ctx: CanvasRenderingContext2D, data: Float32Array, colW: number, vy: (v: number) => number, color: string, band: string) {
+  const LINE = 1.25
+  const cols = data.length >>> 1
+  /** Joins columns whose bars are the same to within a fraction of a pixel. */
+  const bars = (bar: (c: number) => [number, number] | null) => {
+    let start = 0
+    let cur: [number, number] | null = null
+    for (let c = 0; c <= cols; c++) {
+      const next = c < cols ? bar(c) : null
+      if (cur && next && Math.abs(next[0] - cur[0]) < 0.06 && Math.abs(next[1] - cur[1]) < 0.06) continue
+      if (cur) ctx.fillRect(start * colW, cur[0], (c - start) * colW, cur[1] - cur[0])
+      start = c
+      cur = next
+    }
+  }
+  const mid = (c: number) => vy((data[c * 2] + data[c * 2 + 1]) * 0.5)
+  ctx.fillStyle = band
+  bars((c) => {
+    const top = vy(data[c * 2 + 1])
+    const bottom = vy(data[c * 2])
+    // The line covers a band as thin as itself.
+    return bottom - top > LINE ? [top, bottom] : null
+  })
+  ctx.fillStyle = color
+  bars((c) => {
+    const y = mid(c)
+    if (!Number.isFinite(y)) return null
+    // Reach halfway to the neighbours, so that the line has no gaps on slopes.
+    const a = c > 0 ? (y + mid(c - 1)) / 2 : y
+    const b = c + 1 < cols ? (y + mid(c + 1)) / 2 : y
+    const from = Number.isFinite(a) ? a : y
+    const to = Number.isFinite(b) ? b : y
+    return [Math.min(y, from, to) - LINE / 2, Math.max(y, from, to) + LINE / 2]
+  })
+}
+
 function drawAnalogTrack(
   ctx: CanvasRenderingContext2D,
   w: number,
@@ -1040,40 +1051,7 @@ function drawAnalogTrack(
         (i) => (Number.isFinite(aw.data[i]) ? vy(aw.data[i]) : null)
       )
     } else {
-      const cols = aw.data.length >>> 1
-      const colW = 1 / dpr
-      // Translucent min/max vertical envelope fill for dense zoomed-out signals.
-      ctx.fillStyle = hexA(color, theme.mode === 'dark' ? 0.34 : 0.28)
-      for (let c = 0; c < cols; c++) {
-        const lo = aw.data[c * 2]
-        const hi = aw.data[c * 2 + 1]
-        if (!Number.isFinite(lo) || !Number.isFinite(hi)) continue
-        const y0 = vy(hi)
-        const y1 = vy(lo)
-        ctx.fillRect(c * colW, y0, Math.max(colW, 1), Math.max(y1 - y0, 1.4))
-      }
-      // Crisp centerline trace.
-      ctx.strokeStyle = color
-      ctx.lineWidth = 1.25
-      ctx.beginPath()
-      let started = false
-      for (let c = 0; c < cols; c++) {
-        const lo = aw.data[c * 2]
-        const hi = aw.data[c * 2 + 1]
-        if (!Number.isFinite(lo) || !Number.isFinite(hi)) {
-          started = false
-          continue
-        }
-        const px = (c + 0.5) * colW
-        const py = vy((lo + hi) * 0.5)
-        if (!started) {
-          ctx.moveTo(px, py)
-          started = true
-        } else {
-          ctx.lineTo(px, py)
-        }
-      }
-      ctx.stroke()
+      drawAnalogColumns(ctx, aw.data, 1 / dpr, vy, color, hexA(color, theme.mode === 'dark' ? 0.34 : 0.28))
     }
     ctx.restore()
   }

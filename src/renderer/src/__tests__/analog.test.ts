@@ -34,8 +34,8 @@ describe('analog channel tracks (#131)', () => {
   it('lays out visible analog channels below digital rows and respects custom trackOrder', () => {
     const chs = makeChannels(2, ['TX', 'RX'])
     const analog: AnalogChannel[] = [
-      { index: 0, name: 'A0 (RC)', unit: 'V', samples: 1000, min: -0.05, max: 3.35, color: '#38bdf8', visible: true },
-      { index: 1, name: 'A1 (Sine)', unit: 'V', samples: 1000, min: 0.15, max: 3.15, color: '#c084fc', visible: false }
+      { index: 0, name: 'A0 (RC)', unit: 'V', color: '#38bdf8', visible: true },
+      { index: 1, name: 'A1 (Sine)', unit: 'V', color: '#c084fc', visible: false }
     ]
 
     const rows = layoutRows(chs, [], { analogChannels: analog })
@@ -51,7 +51,7 @@ describe('analog channel tracks (#131)', () => {
   it('supports updating analog color/visibility and restoring hidden tracks via showAllChannels', () => {
     useStore.setState({
       analogChannels: [
-        { index: 0, name: 'A0 (RC)', unit: 'V', samples: 100, min: 0, max: 3.3, color: '#38bdf8', visible: true }
+        { index: 0, name: 'A0 (RC)', unit: 'V', color: '#38bdf8', visible: true }
       ]
     })
     updateAnalogChannel(0, { color: '#4ade80', visible: false })

@@ -186,6 +186,7 @@ export function App() {
         .then(startSaving, startSaving)
       let lastScan = performance.now()
       const tick = async () => {
+        const began = performance.now()
         try {
           await pollStatus()
           const s = get().status
@@ -195,7 +196,8 @@ export function App() {
           }
         } finally {
           const s = get().status
-          timer = setTimeout(tick, isBusy(s) || s.decoding ? 50 : 400)
+          // After a slow update, leave as much time for everything else.
+          timer = setTimeout(tick, isBusy(s) || s.decoding ? Math.max(50, performance.now() - began) : 400)
         }
       }
       tick()

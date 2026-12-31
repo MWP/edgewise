@@ -89,6 +89,17 @@ An overview strip above the waveform SHALL show activity across the whole captur
 - **WHEN** a capture has a trigger, markers A and B, and named bookmarks placed, and the user zooms in and hovers over an indicator tick in the overview strip
 - **THEN** all indicators appear at their proportional positions inside and outside the viewport highlight box, and hovering an indicator displays its label and timestamp tooltip
 
+### Requirement: Drawing while recording
+While recording, the waveform SHALL keep following the capture up to 20 times a second. Work that covers the whole capture SHALL NOT hold up drawing: the Issues list and the Stats tab SHALL refresh about once a second and the overview strip at most five times a second, and all SHALL cover the complete capture shortly after recording ends. Zoomed out, traces SHALL be drawn with one column per screen pixel, in which every pulse stays visible however short it is.
+
+#### Scenario: Results after recording
+- **WHEN** a capture with runt pulses ends while the Stats tab is open
+- **THEN** the Issues count and the Stats values are those of the whole capture, without any further action
+
+#### Scenario: Recording from two devices
+- **WHEN** two devices record together in a large window
+- **THEN** the traces keep moving smoothly and the app keeps responding to clicks and keys
+
 ### Requirement: Time markers
 The user SHALL be able to place two or more unified measurement markers (`A`, `B`, `C`, `D`… or named markers) by clicking the ruler, pressing `A` or `B` at the pointer for quick two-marker placement, pressing `M` at the pointer, or clicking Add in the unified Markers tab, and move any marker by dragging near it on the ruler (holding Shift to snap to the nearest visible channel edge). Double-clicking the ruler, pressing Escape, or clicking Clear in the Markers tab SHALL remove all markers, and individual markers SHALL be deletable and editable in name. The unified Markers tab SHALL show a compact scrollable list of each marker's trigger-relative timestamp, editable name, click-to-glide navigation, an active scope pair selector (`Δ` and `1 / Δ`), and consecutive pairwise deltas (`A→B`, `B→C`, `C→D`…). The region between the active scoped marker pair SHALL be tinted on the waveform and overview strip.
 

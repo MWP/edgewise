@@ -1,6 +1,6 @@
 //! Thin N-API wrapper over `logic_core::engine::Engine`.
 
-use logic_core::analyze::{AnalogStats, AutoDetectResult};
+use logic_core::analyze::{AnalogStats, Anomaly, AutoDetectResult, ChannelStats};
 use logic_core::contracts::{TimingContractResult, TimingContractRule};
 use logic_core::decoders::{Annotation, DecoderConfig, ProtocolFrame};
 use logic_core::diff::{CaptureDiffReport, DiffAnchor, ReferenceSummary};
@@ -219,17 +219,18 @@ impl<'task> ScopedTask<'task> for ConnectSerialTask {
     }
 }
 
-pub struct AnalogStatsTask {
+/// Work whose result is turned into a JS value, done off the main thread.
+pub struct EngineTask<T> {
     engine: Arc<engine::Engine>,
-    range: (u64, u64),
+    work: Box<dyn Fn(&engine::Engine) -> T + Send>,
 }
 
-impl<'task> ScopedTask<'task> for AnalogStatsTask {
-    type Output = Vec<AnalogStats>;
+impl<'task, T: serde::Serialize + Send + 'static> ScopedTask<'task> for EngineTask<T> {
+    type Output = T;
     type JsValue = napi::Unknown<'task>;
 
     fn compute(&mut self) -> Result<Self::Output> {
-        Ok(self.engine.analog_stats(self.range.0, self.range.1))
+        Ok((self.work)(&self.engine))
     }
 
     fn resolve(&mut self, env: &'task Env, output: Self::Output) -> Result<Self::JsValue> {
@@ -451,16 +452,18 @@ impl Engine {
         Ok(r.map_or(Value::Null, |(start, end)| json!({ "start": start, "end": end })))
     }
 
-    /// Per-channel timing and edge statistics inside sample range [start, end).
-    #[napi]
-    pub fn channel_stats(&self, start: f64, end: f64) -> Result<Value> {
-        to_json(self.inner.channel_stats(start.max(0.0) as u64, end.max(0.0) as u64))
+    /// Per-channel timing and edge statistics inside sample range [start, end), off the main thread.
+    #[napi(ts_return_type = "Promise<unknown>")]
+    pub fn channel_stats(&self, start: f64, end: f64) -> AsyncTask<EngineTask<Vec<ChannelStats>>> {
+        let (start, end) = (start.max(0.0) as u64, end.max(0.0) as u64);
+        AsyncTask::new(EngineTask { engine: self.inner.clone(), work: Box::new(move |e| e.channel_stats(start, end)) })
     }
 
     /// Voltage, frequency and duty measurements per analog channel inside [start, end), off the main thread.
     #[napi(ts_return_type = "Promise<unknown>")]
-    pub fn analog_stats(&self, start: f64, end: f64) -> AsyncTask<AnalogStatsTask> {
-        AsyncTask::new(AnalogStatsTask { engine: self.inner.clone(), range: (start.max(0.0) as u64, end.max(0.0) as u64) })
+    pub fn analog_stats(&self, start: f64, end: f64) -> AsyncTask<EngineTask<Vec<AnalogStats>>> {
+        let (start, end) = (start.max(0.0) as u64, end.max(0.0) as u64);
+        AsyncTask::new(EngineTask { engine: self.inner.clone(), work: Box::new(move |e| e.analog_stats(start, end)) })
     }
 
     /// Automatic protocol & signal detection, off the main thread.
@@ -482,10 +485,11 @@ impl Engine {
         self.inner.detect_uart_baud(channel as u8, invert)
     }
 
-    /// Scan for protocol errors, glitches/runt pulses, and clock dropouts.
-    #[napi]
-    pub fn find_anomalies(&self, channel_names: Vec<String>, glitch_max_samples: u32, limit: u32) -> Result<Value> {
-        to_json(self.inner.find_anomalies(&channel_names, glitch_max_samples as u64, limit as usize))
+    /// Scan for protocol errors, glitches/runt pulses, and clock dropouts, off the main thread.
+    #[napi(ts_return_type = "Promise<unknown>")]
+    pub fn find_anomalies(&self, channel_names: Vec<String>, glitch_max_samples: u32, limit: u32) -> AsyncTask<EngineTask<Vec<Anomaly>>> {
+        let work = move |e: &engine::Engine| e.find_anomalies(&channel_names, glitch_max_samples as u64, limit as usize);
+        AsyncTask::new(EngineTask { engine: self.inner.clone(), work: Box::new(work) })
     }
 
     /// Generate a structured Markdown diagnostic report for issues or AI assistants.

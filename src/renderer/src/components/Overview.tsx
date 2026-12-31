@@ -1,12 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { engine } from '../api'
-import { clampView } from '../actions'
-import { channelDevice, deviceParts, ownChannel, ownView, placementKey } from '../devices'
+import { clampView, isBusy } from '../actions'
+import { channelDevice, deviceParts, ownChannel, ownView } from '../devices'
 import { fmtTime } from '../format'
+import { Refresher } from '../liveRefresh'
 import { markerTooltipLabel, resolveMarkerRange } from '../markers'
 import { get, set, useStore } from '../store'
 import { adaptTraceColor, getCanvasTheme, type CanvasTheme } from '../theme'
-import type { Marker } from '../types'
+import type { Channel, Marker } from '../types'
 
 export interface OverviewIndicator {
   id: string
@@ -91,10 +92,52 @@ function popcnt32(x: number): number {
   return (((x + (x >>> 4)) & 0x0f0f0f0f) * 0x01010101) >>> 24
 }
 
+/** While recording, the activity bars are fetched again this often (ms). */
+const LIVE_BARS_MS = 200
+
+/** Draws one activity bar per column, `cols` being each device's (first, changed) pairs. */
+function drawBars(cv: HTMLCanvasElement, cols: BigUint64Array[], channels: Channel[], dpr: number, theme: CanvasTheme) {
+  const ctx = cv.getContext('2d')
+  if (!ctx) return
+  const h = cv.height / dpr
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
+  ctx.clearRect(0, 0, cv.width / dpr, h)
+  const words = cols.map((c) => new Uint32Array(c.buffer, c.byteOffset, c.byteLength >>> 2))
+  const maskLo = cols.map(() => 0)
+  const maskHi = cols.map(() => 0)
+  let visCount = 0
+  for (const c of channels) {
+    const device = channelDevice(c.index)
+    if (!c.visible || device >= cols.length) continue
+    visCount++
+    const own = ownChannel(c.index)
+    if (own < 32) maskLo[device] |= 1 << own
+    else maskHi[device] |= 1 << (own - 32)
+  }
+  const denom = Math.max(visCount, 8)
+  const loOff = IS_LITTLE_ENDIAN ? 2 : 3
+  const hiOff = IS_LITTLE_ENDIAN ? 3 : 2
+  const count = cols[0].length >>> 1
+  for (let i = 0; i < count; i++) {
+    const base = i << 2
+    let bits = 0
+    for (let d = 0; d < words.length; d++) {
+      bits += popcnt32(words[d][base + loOff] & maskLo[d]) + popcnt32(words[d][base + hiOff] & maskHi[d])
+    }
+    if (!bits) continue
+    const frac = Math.min(1, bits / denom)
+    const bh = 3 + frac * (h - 8)
+    ctx.fillStyle = `rgba(${theme.overviewBarRgb},${0.32 + 0.6 * frac})`
+    ctx.fillRect(i / dpr, (h - bh) / 2, 1 / dpr, bh)
+  }
+}
+
 /** Whole-capture activity strip with the visible window and trigger/marker/bookmark ticks. */
 export function Overview() {
   const ref = useRef<HTMLCanvasElement>(null)
-  const data = useRef<{ key: string; cols: BigUint64Array[] | null }>({ key: '', cols: null })
+  const data = useRef<{ key: string; bars: HTMLCanvasElement | null; samples: number }>({ key: '', bars: null, samples: 0 })
+  const refresh = useRef<Refresher | null>(null)
+  const repaint = useRef(() => {})
   const status = useStore((s) => s.status)
   const view = useStore((s) => s.view)
   const plotWidth = useStore((s) => s.plotWidth)
@@ -144,46 +187,17 @@ export function Overview() {
       cv.width = bw
       cv.height = bhCanvas
     }
-    let cancelled = false
     const paint = () => {
       const ctx = cv.getContext('2d')
       if (!ctx) return
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
       ctx.clearRect(0, 0, w, h)
       const n = status.samples
-      const cols = data.current.cols
       if (n <= 0) return
 
-      if (cols) {
-        const words = cols.map((c) => new Uint32Array(c.buffer, c.byteOffset, c.byteLength >>> 2))
-        const maskLo = cols.map(() => 0)
-        const maskHi = cols.map(() => 0)
-        let visCount = 0
-        for (const c of channels) {
-          const device = channelDevice(c.index)
-          if (!c.visible || device >= cols.length) continue
-          visCount++
-          const own = ownChannel(c.index)
-          if (own < 32) maskLo[device] |= 1 << own
-          else maskHi[device] |= 1 << (own - 32)
-        }
-        const denom = Math.max(visCount, 8)
-        const loOff = IS_LITTLE_ENDIAN ? 2 : 3
-        const hiOff = IS_LITTLE_ENDIAN ? 3 : 2
-        const count = cols[0].length >>> 1
-        for (let i = 0; i < count; i++) {
-          const base = i << 2
-          let bits = 0
-          for (let d = 0; d < words.length; d++) {
-            bits += popcnt32(words[d][base + loOff] & maskLo[d]) + popcnt32(words[d][base + hiOff] & maskHi[d])
-          }
-          if (!bits) continue
-          const frac = Math.min(1, bits / denom)
-          const bh = 3 + frac * (h - 8)
-          ctx.fillStyle = `rgba(${theme.overviewBarRgb},${0.32 + 0.6 * frac})`
-          ctx.fillRect(i / dpr, (h - bh) / 2, 1 / dpr, bh)
-        }
-      }
+      // The bars cover what was recorded when they were fetched.
+      const { bars, samples: covered } = data.current
+      if (bars && covered > 0) ctx.drawImage(bars, 0, 0, (covered / n) * w, h)
 
       // Subtle active marker range span tint behind the viewport frame.
       const rangePair = resolveMarkerRange(markers, markerRange)
@@ -261,28 +275,47 @@ export function Overview() {
       }
     }
 
-    const key = `${status.captureId}:${status.samples}:${placementKey(status)}:${cv.width}`
-    if (key !== data.current.key && status.samples > 0) {
-      data.current.key = key
-      const whole = { start: 0, spp: status.samples / cv.width }
-      Promise.all(
+    repaint.current = paint
+    paint()
+  }, [status.samples, view, plotWidth, markers, markerRange, indicators, hoveredIds, size.w, size.h, theme])
+
+  // Fetch the activity bars: at most a few times a second while recording.
+  useEffect(() => {
+    refresh.current = new Refresher(async () => {
+      const cv = ref.current
+      const { status } = get()
+      const width = cv?.width ?? 0
+      if (!cv || width === 0 || status.samples === 0) return
+      const whole = { start: 0, spp: status.samples / width }
+      const cols = await Promise.all(
         deviceParts(status).map((part, device) => {
           const { start, spp } = ownView(whole, part)
-          return engine.render(start, spp, cv.width, device)
+          return engine.render(start, spp, width, device)
         })
-      ).then((d) => {
-        data.current.cols = d
-        if (!cancelled) paint()
-      })
-    } else if (status.samples === 0) {
-      data.current.key = ''
-      data.current.cols = null
+      )
+      const now = get()
+      if (now.status.captureId !== status.captureId || now.status.samples === 0) return
+      const bars = data.current.bars ?? document.createElement('canvas')
+      bars.width = width
+      bars.height = cv.height
+      drawBars(bars, cols, now.channels, window.devicePixelRatio || 1, getCanvasTheme(now.resolvedTheme))
+      data.current = { ...data.current, bars, samples: status.samples }
+      repaint.current()
+    })
+    return () => refresh.current?.stop()
+  }, [])
+  useEffect(() => {
+    if (status.samples === 0) {
+      refresh.current?.stop()
+      data.current = { key: '', bars: null, samples: 0 }
+      repaint.current()
+      return
     }
-    paint()
-    return () => {
-      cancelled = true
-    }
-  }, [status.captureId, status.samples, status.devices, status.trigger, view, plotWidth, channels, markers, markerRange, indicators, hoveredIds, size.w, size.h, theme])
+    // What shows is of another capture until the new bars arrive.
+    const key = String(status.captureId)
+    if (key !== data.current.key) data.current = { key, bars: null, samples: 0 }
+    refresh.current?.request(isBusy(status) ? LIVE_BARS_MS : 0)
+  }, [status.captureId, status.samples, status.state, status.devices, channels, size.w, size.h, theme])
 
   const jump = (e: React.PointerEvent) => {
     if (e.buttons !== 1) return

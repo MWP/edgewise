@@ -90,13 +90,13 @@ describe('32- and 64-channel waveform rendering and layout', () => {
     const row63Y = 63 * CH_H
     const row63Hi = row63Y + 9
     const row63Lo = row63Y + CH_H - 9
-    expect(mock.lineTos.some(([, y]) => y === row63Hi)).toBe(true)
-    expect(mock.lineTos.some(([, y]) => y === row63Lo)).toBe(true)
+    expect(mock.fillRects.some(([, y, , h]) => y === row63Hi - 1 && h === 2)).toBe(true)
+    expect(mock.fillRects.some(([, y, , h]) => y === row63Lo - 1 && h === 2)).toBe(true)
     // High-fill and busy toggle bar drawn on D63.
-    expect(mock.fillRects.some(([, y, , h]) => y === row63Hi && h === row63Lo - row63Hi)).toBe(true)
+    expect(mock.fillRects.some(([, y, , h]) => y === row63Hi - 1 && h === row63Lo - row63Hi + 2)).toBe(true)
 
     // Viewport culling: D0 (y = 0) should NOT be drawn when scrolled to D58..D63.
-    expect(mock.lineTos.some(([, y]) => y === 9)).toBe(false)
+    expect(mock.fillRects.some(([, y, , h]) => y === 8 && h === 2)).toBe(false)
   })
 
   it('draws 64-channel BigUint64Array raw sample waveforms cleanly for D31, D32, and D63', () => {

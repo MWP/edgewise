@@ -742,7 +742,7 @@ describe('row heights', () => {
     expect(toSaved(useStore.getState()).rowHeights).toBeUndefined()
   })
 
-  const analog = (index: number, visible = true): AnalogChannel => ({ index, name: `A${index}`, unit: 'V', color: '#fff', visible, samples: 1, min: 0, max: 1 })
+  const analog = (index: number, visible = true): AnalogChannel => ({ index, name: `A${index}`, unit: 'V', color: '#fff', visible })
 
   it('gives all channels, or those of one type, the height of one', () => {
     const [d0, d1] = makeChannels(2)

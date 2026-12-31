@@ -64,6 +64,7 @@ import { PipelinePanel } from './PipelinePanel'
 import { CUSTOM_DECODER_TEMPLATES, type CustomDecoderTemplate } from '../customDecoderTemplates'
 import { fmtCount, fmtFreq, fmtTime, fmtVolt } from '../format'
 import { computeConsecutiveDeltas, computePairDelta, resolveMarkerRange, sortMarkersBySample } from '../markers'
+import { LIVE_REFRESH_MS, Refresher } from '../liveRefresh'
 import { get, set, useStore, type InspectorTab, channelTitle, useDeviceTags } from '../store'
 import {
   compatibleNativeStackedDecoders,
@@ -1075,18 +1076,45 @@ function Inspector() {
 
   const activeRange = useMemo(() => resolveMarkerRange(markers, markerRange), [markers, markerRange])
 
-  // Refresh anomalies whenever capture or decoders finish updating.
+  const [issuesRefresh] = useState(
+    () =>
+      new Refresher(async () => {
+        const list = await engine.findAnomalies(hardwareChannelNames(), 0, 200)
+        if (get().status.samples > 0) setAnomalies(list)
+      })
+  )
+  const [statsRefresh] = useState(
+    () =>
+      new Refresher(async () => {
+        const { status, markers, markerRange } = get()
+        const range = resolveMarkerRange(markers, markerRange)
+        const ends = range ? [range[0].sample, range[1].sample] : [0, status.samples]
+        const lo = Math.max(0, Math.floor(Math.min(...ends)))
+        const hi = Math.min(status.samples, Math.ceil(Math.max(...ends)))
+        const [digital, analog] = await Promise.all([engine.channelStats(lo, hi), engine.analogStats(lo, hi)])
+        if (get().status.samples === 0) return
+        setStats(digital)
+        setAnalogStats(analog)
+      })
+  )
+  const statsRange = useRef(activeRange)
+  useEffect(
+    () => () => {
+      issuesRefresh.stop()
+      statsRefresh.stop()
+    },
+    [issuesRefresh, statsRefresh]
+  )
+
+  // Refresh anomalies when the capture or decoders change: about once a second while recording.
   useEffect(() => {
     if (status.samples === 0) {
+      issuesRefresh.stop()
       setAnomalies([])
       return
     }
-    let live = true
-    engine.findAnomalies(hardwareChannelNames(), 0, 200).then((list) => live && setAnomalies(list))
-    return () => {
-      live = false
-    }
-  }, [status.captureId, status.samples, status.decodeGen])
+    issuesRefresh.request(isBusy(status) ? LIVE_REFRESH_MS : 0)
+  }, [status.captureId, status.samples, status.decodeGen, status.state])
 
   const lastAutoDiffKeyRef = useRef<string | null>(null)
   const lastAutoContractsKeyRef = useRef<string | null>(null)
@@ -1130,21 +1158,16 @@ function Inspector() {
   // Refresh range stats when viewing Stats tab or when markers/capture change.
   useEffect(() => {
     if (tab !== 'stats' || status.samples === 0) {
+      statsRefresh.stop()
       if (status.samples === 0) {
         setStats([])
         setAnalogStats([])
       }
       return
     }
-    const lo = activeRange ? Math.max(0, Math.floor(Math.min(activeRange[0].sample, activeRange[1].sample))) : 0
-    const hi = activeRange ? Math.min(status.samples, Math.ceil(Math.max(activeRange[0].sample, activeRange[1].sample))) : status.samples
-    let live = true
-    engine.channelStats(lo, hi).then((list) => live && setStats(list))
-    engine.analogStats(lo, hi).then((list) => live && setAnalogStats(list))
-    return () => {
-      live = false
-    }
-  }, [tab, status.captureId, status.samples, activeRange])
+    statsRefresh.request(isBusy(status) && activeRange === statsRange.current ? LIVE_REFRESH_MS : 0)
+    statsRange.current = activeRange
+  }, [tab, status.captureId, status.samples, status.state, activeRange])
 
   // Debounced Timing Contracts refresh when rules, scope, markers, or capture change.
   useEffect(() => {

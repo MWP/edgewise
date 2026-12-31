@@ -36,7 +36,7 @@ import { fmtFreq, fmtTime } from '../format'
 import { heightKey, layoutRows, rowTrackKey, RULER_H, type Row } from '../layout'
 import { getPrimaryMarkerSample } from '../markers'
 import { get, PALETTE, set, useDeviceTags, useStore, type Hover } from '../store'
-import type { AnalogChannel, Annotation, BusFormat, BusSpan, BusTrack, Channel, ScalarStateSpan, TriggerCondition } from '../types'
+import type { AnalogChannel, Annotation, BusFormat, BusSpan, BusTrack, Channel, ScalarStateSpan, TriggerCondition , Status } from '../types'
 import { ChannelMenu } from './ChannelMenu'
 import { annotationAt } from '../view'
 
@@ -85,6 +85,17 @@ const BURST_GAP_PX = 8
 const HIT_PX = 2
 // An edge this close to a click is taken when lining up devices (CSS px).
 const EDGE_PICK_PX = 14
+// Rows this far outside the view are fetched too (CSS px).
+const SCROLL_MARGIN_PX = 150
+
+/** Whether a new readout says the same, so that nothing needs drawing again. */
+const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b)
+
+/** Lowest and highest value an analog channel has recorded so far. */
+function recordedRange(s: { status: Status }, index: number): [number | null, number | null] {
+  const a = s.status.analogChannels?.find((a) => a.index === index)
+  return [a?.min ?? null, a?.max ?? null]
+}
 
 export function Waveform() {
   const tags = useDeviceTags()
@@ -198,21 +209,24 @@ export function Waveform() {
       const st = get()
       const { view, status, diff, markers } = st
       const vis = rowsRef.current
+      // Only rows in view are fetched, and those a short scroll away.
+      const top = (gutterRef.current?.scrollTop ?? 0) - SCROLL_MARGIN_PX
+      const near = vis.filter((r) => r.y + r.h >= top && r.y <= top + h + 2 * SCROLL_MARGIN_PX)
       const cols = Math.ceil(w * dpr)
       const c = cache.current
 
       const parts = deviceParts(status)
       const waveKey = `${status.captureId}:${status.samples}:${placementKey(status)}:${view.start}:${view.spp}:${cols}`
       const end = view.start + w * view.spp
-      const decRows = vis.filter((r): r is Extract<Row, { kind: 'decoder' }> => r.kind === 'decoder')
-      const busRows = vis.filter((r): r is Extract<Row, { kind: 'bus' }> => r.kind === 'bus')
-      const analogRows = vis.filter((r): r is Extract<Row, { kind: 'analog' }> => r.kind === 'analog')
+      const decRows = near.filter((r): r is Extract<Row, { kind: 'decoder' }> => r.kind === 'decoder')
+      const busRows = near.filter((r): r is Extract<Row, { kind: 'bus' }> => r.kind === 'bus')
+      const analogRows = near.filter((r): r is Extract<Row, { kind: 'analog' }> => r.kind === 'analog')
       const annK = `${waveKey}:${status.decodeGen}:${decRows.map((r) => annKey(r.dec.id, r.row)).join(',')}`
       const analogK = analogRows.length > 0 && status.samples > 0 ? `${waveKey}:${analogRows.map((r) => r.analog.index).join(',')}` : 'off'
 
       const fourStateChs =
         st.simMeta && status.samples > 0
-          ? vis
+          ? near
               .filter(
                 (r): r is Extract<Row, { kind: 'channel' }> =>
                   r.kind === 'channel' && Boolean(st.simMeta?.channels[r.ch.index]?.hasFourState)
@@ -440,6 +454,7 @@ export function Waveform() {
         busSpans: c.busSpans,
         analogWaves: c.analogWaves,
         analogRanges: st.analogRanges,
+        analogMeta: status.analogChannels,
         pickedEdge: st.edgePick?.first ?? null
       })
     } finally {
@@ -451,10 +466,17 @@ export function Waveform() {
     }
   }, [])
 
+  const hoverPending = useRef(false)
+  const refreshHover = useRef(() => {})
   const requestDraw = useCallback(() => {
     if (draw.current.pending) return
     draw.current.pending = true
-    requestAnimationFrame(render)
+    requestAnimationFrame(() => {
+      // Update the readouts first, so that they are part of this frame and don't ask for another.
+      if (hoverPending.current) refreshHover.current()
+      hoverPending.current = false
+      void render()
+    })
   }, [render])
 
   useEffect(() => useStore.subscribe(requestDraw), [requestDraw])
@@ -487,7 +509,8 @@ export function Waveform() {
     }
     m.busy = true
     try {
-      set({ measurement: await engine.measure(ch, sample) })
+      const measurement = await engine.measure(ch, sample)
+      if (!same(measurement, get().measurement)) set({ measurement })
     } finally {
       m.busy = false
       if (m.next) {
@@ -510,11 +533,8 @@ export function Waveform() {
     try {
       const span = await engine.busValueAt(bus.id, sample, bus.format)
       if (get().hover?.busId === bus.id) {
-        set({
-          busHover: span
-            ? { busId: bus.id, name: bus.name, fullName: bus.fullName, width: bus.width, span }
-            : null
-        })
+        const busHover = span ? { busId: bus.id, name: bus.name, fullName: bus.fullName, width: bus.width, span } : null
+        if (!same(busHover, get().busHover)) set({ busHover })
       }
     } finally {
       m.busy = false
@@ -538,9 +558,8 @@ export function Waveform() {
     try {
       const value = await engine.analogValueAt(ch.index, sample)
       if (get().hover?.analogChannel === ch.index) {
-        set({
-          analogHover: value !== null ? { channel: ch.index, name: ch.name, unit: ch.unit, value } : null
-        })
+        const analogHover = value !== null ? { channel: ch.index, name: ch.name, unit: ch.unit, value } : null
+        if (!same(analogHover, get().analogHover)) set({ analogHover })
       }
     } finally {
       m.busy = false
@@ -586,8 +605,6 @@ export function Waveform() {
   }
 
   // The view, the rows or the data can change under a pointer that stays where it is.
-  const hoverPending = useRef(false)
-  const refreshHover = useRef(() => {})
   refreshHover.current = () => {
     const p = pointer.current
     if (!p || drag.current?.kind === 'marquee') return
@@ -598,13 +615,9 @@ export function Waveform() {
     else hoverAt(p.x, p.y)
   }
   const requestHover = useCallback(() => {
-    if (hoverPending.current) return
     hoverPending.current = true
-    requestAnimationFrame(() => {
-      hoverPending.current = false
-      refreshHover.current()
-    })
-  }, [])
+    requestDraw()
+  }, [requestDraw])
   useEffect(
     () => useStore.subscribe((s, prev) => (s.view !== prev.view || s.status !== prev.status) && requestHover()),
     [requestHover]
@@ -1118,7 +1131,7 @@ export function Waveform() {
         <ChannelMenu
           key={`${menu.x},${menu.y}`}
           {...menu}
-          visibleRange={(r) => analogRange(r.analog.min, r.analog.max, cache.current.analogWaves.get(r.analog.index) ?? null)}
+          visibleRange={(r) => analogRange(...recordedRange(get(), r.analog.index), cache.current.analogWaves.get(r.analog.index) ?? null)}
           onClose={closeMenu}
         />
       )}
@@ -1345,10 +1358,10 @@ const AnalogLabel = memo(function AnalogLabel({
     const i = ANALOG_COLORS.indexOf(analog.color)
     updateAnalogChannel(analog.index, { color: ANALOG_COLORS[(i + 1) % ANALOG_COLORS.length] })
   }
-  const rangeText =
-    analog.min !== null && analog.max !== null
-      ? `${analog.min.toFixed(2)} – ${analog.max.toFixed(2)} ${analog.unit}`
-      : analog.unit
+  const rangeText = useStore((s) => {
+    const [min, max] = recordedRange(s, analog.index)
+    return min !== null && max !== null ? `${min.toFixed(2)} – ${max.toFixed(2)} ${analog.unit}` : analog.unit
+  })
   return (
     <div
       data-track-key={trackKey}

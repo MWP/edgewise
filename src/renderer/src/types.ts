@@ -109,7 +109,8 @@ export interface AnalogChannelMeta {
   max: number | null
 }
 
-export interface AnalogChannel extends AnalogChannelMeta {
+/** What the channel list shows. The numbers that change while recording stay in the status. */
+export interface AnalogChannel extends Omit<AnalogChannelMeta, 'samples' | 'min' | 'max'> {
   color: string
   visible: boolean
 }

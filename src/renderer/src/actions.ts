@@ -1072,17 +1072,19 @@ export async function pollStatus() {
     nextAnalog.some(
       (a: AnalogChannelMeta, i: number) =>
         !curAnalog[i] ||
+        curAnalog[i].index !== a.index ||
         curAnalog[i].name !== a.name ||
-        curAnalog[i].samples !== a.samples ||
-        curAnalog[i].min !== a.min ||
-        curAnalog[i].max !== a.max
-    )
+        curAnalog[i].unit !== a.unit
+    ) ||
+    (nextAnalog.length > 0 && s.captureId !== lastCaptureId)
   if (analogChanged) {
     const ANALOG_PALETTE = ['#38bdf8', '#c084fc', '#4ade80', '#fb923c', '#f472b6', '#facc15']
     const merged: AnalogChannel[] = nextAnalog.map((a, i) => {
       const prevA = s.captureId === lastCaptureId ? curAnalog[i] : undefined
       return {
-        ...a,
+        index: a.index,
+        name: a.name,
+        unit: a.unit,
         color: prevA?.color ?? ANALOG_PALETTE[i % ANALOG_PALETTE.length],
         visible: prevA?.visible ?? true
       }
