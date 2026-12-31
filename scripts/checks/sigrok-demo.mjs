@@ -5,13 +5,15 @@
 // fallback), checks its "via sigrok-cli" note, runs a 100 ms capture at 1 MHz and checks
 // the status bar shows 100k samples.
 
+import { devicePicker } from './device-picker.mjs'
+
 const expect = (ok, what) => {
   if (!ok) throw new Error(what)
   console.log(`ok ${what}`)
 }
 
 export default async ({ page, shot }) => {
-  const device = page.locator('.field', { hasText: 'Device' }).locator('select')
+  const device = devicePicker(page)
   const rate = page.locator('.field', { hasText: 'Sample rate' }).locator('select')
   const duration = page.locator('.field', { hasText: 'Duration' }).locator('select')
   const option = device.locator('option[value="sigrok:demo"]')

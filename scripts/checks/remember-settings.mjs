@@ -6,6 +6,7 @@
 // saves a capture, renames a channel and opens the file to check its names win.
 // Finally chooses Capture → Reset Capture Settings, checks the defaults before and
 // after another reload, and checks the Capture menu items. Ends with defaults saved.
+import { devicePicker } from './device-picker.mjs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -24,7 +25,7 @@ const clickMenu = (app, label) =>
   }, label)
 
 export default async ({ page, app, shot }) => {
-  const device = page.locator('.field', { hasText: 'Device' }).locator('select')
+  const device = devicePicker(page)
   const duration = page.locator('.field', { hasText: 'Duration' }).locator('select')
   const chip = page.locator('.field.trigger .chip')
   const label = (i) => page.locator('.ch-label', { has: page.locator('.ch-index', { hasText: new RegExp(`^D${i}$`) }) })

@@ -1,5 +1,6 @@
 // End-to-end check for #128: Save & restore full session state inside backward-compatible .sr files.
 // Run via: node scripts/ui.mjs scripts/checks/sr-session-roundtrip.mjs
+import { devicePicker } from './device-picker.mjs'
 import { execFileSync } from 'node:child_process'
 import { readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -56,7 +57,7 @@ const clickMenu = (app, menuLabel, itemLabel) =>
   )
 
 export default async ({ page, app, shot }) => {
-  const device = page.locator('.field', { hasText: 'Device' }).locator('select')
+  const device = devicePicker(page)
   const duration = page.locator('.field', { hasText: 'Duration' }).locator('select')
   const label = (i) => page.locator('.ch-label', { has: page.locator('.ch-index', { hasText: new RegExp(`^D${i}$`) }) })
   const cards = page.locator('.section', { hasText: 'Analyzers' }).locator('.card')

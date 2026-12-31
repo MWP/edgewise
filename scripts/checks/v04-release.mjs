@@ -6,6 +6,8 @@
 // filter, Range Stats tab, Issues/Anomalies tab (I²C NACK), Named Bookmarks,
 // Non-destructive Glitch Filter, Command Palette (Cmd/Ctrl+K) and Diagnostic Report.
 
+import { devicePicker } from './device-picker.mjs'
+
 const expect = (ok, what) => {
   if (!ok) throw new Error(`FAIL: ${what}`)
   console.log(`ok ${what}`)
@@ -26,7 +28,7 @@ export default async ({ page, app, shot }) => {
   // Wait for launch rescan to finish, then start clean on Demo device.
   await page.waitForFunction(() => !document.querySelector('button[title="Scanning for devices…"]'), null, { timeout: 15_000 })
   await clickMenu(app, 'Capture', 'Reset Capture Settings')
-  const device = page.locator('.field', { hasText: 'Device' }).locator('select')
+  const device = devicePicker(page)
   const demo = await device.locator('option', { hasText: 'Demo' }).first().getAttribute('value')
   if ((await device.inputValue()) !== demo) await device.selectOption(demo)
   await page.locator('.field', { hasText: 'Duration' }).locator('select').selectOption({ value: '0.1' })

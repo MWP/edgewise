@@ -1,5 +1,6 @@
 // End-to-end Playwright UI check for #126 (MIT-safe out-of-process Sigrok Python decoder host).
 // Run via: EDGEWISE_SIGROK_DECODERS_DIR=test/fixtures/sigrok-decoders node scripts/ui.mjs scripts/checks/sigrok-decoder-host.mjs
+import { devicePicker } from './device-picker.mjs'
 import { existsSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -29,7 +30,7 @@ export default async ({ page, app, shot }) => {
   await page.waitForTimeout(300)
 
   // Capture a short demo trace (D0=UART 115200, D1=I2C SCL, D2=I2C SDA, D3=SPI CLK, D4=MOSI, D5=MISO, D6=CS).
-  const device = page.locator('.field', { hasText: 'Device' }).locator('select')
+  const device = devicePicker(page)
   const demo = await device.locator('option', { hasText: 'Demo' }).first().getAttribute('value')
   if ((await device.inputValue()) !== demo) await device.selectOption(demo)
   await page.locator('.field', { hasText: 'Duration' }).locator('select').selectOption('0.01')

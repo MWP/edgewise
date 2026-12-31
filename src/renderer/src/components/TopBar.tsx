@@ -38,7 +38,7 @@ import {
   openFile,
   refreshDevices,
   retryAtLowerRate,
-  selectDevice,
+  chosenDevices,
   setCaptureSamplerate,
   setGlitchFilter,
   setPulseTrigger,
@@ -46,41 +46,24 @@ import {
   toast,
   toggleCapture
 } from '../actions'
+import { ownChannel } from '../devices'
 import { fmtFreq, fmtRate, fmtTime } from '../format'
 import { pairedSerialKey } from '../settings'
-import { set, setTheme, useStore } from '../store'
+import { channelTitle, DURATIONS, set, setTheme, useDeviceTags, useStore } from '../store'
 import type { ThemeMode } from '../theme'
 import type { PulseTrigger } from '../types'
+import { DevicePicker } from './DevicePicker'
 import { SerialConnectPopover } from './SerialConnectPopover'
+import { ThresholdOptions } from './ThresholdOptions'
 
-export const CONNECT_SERIAL_OPTION_VALUE = '__edgewise_connect_serial__'
 
 const COND_LABEL = { rising: '↑ Rising', falling: '↓ Falling', edge: '↕ Any edge', high: '▔ High', low: '▁ Low' }
 const MOD = bridge.platform === 'darwin' ? '⌘' : 'Ctrl+'
-
-const THRESHOLD_PRESET_LABELS: Record<string, string> = {
-  '0.6': '0.6 V (1.2V)',
-  '0.9': '0.9 V (1.8V)',
-  '1.2': '1.2 V (2.5V)',
-  '1.5': '1.5 V (3.3V)',
-  '2.5': '2.5 V (5V)'
-}
-
-function thresholdOptions(min: number, max: number, step: number): number[] {
-  const s = step > 0 ? step : 0.1
-  const count = Math.round((max - min) / s)
-  const out: number[] = []
-  for (let i = 0; i <= count; i++) {
-    out.push(Math.round((min + i * s) * 10) / 10)
-  }
-  return out
-}
 
 export function TopBar() {
   const devices = useStore((s) => s.devices)
   const deviceId = useStore((s) => s.deviceId)
   const deviceConnected = useStore((s) => s.deviceConnected)
-  const pairedSerialDevices = useStore((s) => s.pairedSerialDevices)
   const scanning = useStore((s) => s.scanning)
   const samplerate = useStore((s) => s.samplerate)
   const duration = useStore((s) => s.duration)
@@ -88,7 +71,8 @@ export function TopBar() {
   const missingSamplerate = useStore((s) => s.missingSamplerate)
   const status = useStore((s) => s.status)
   const dev = devices.find((d) => d.id === deviceId)
-  const hasSerialOrPaired = pairedSerialDevices.length > 0 || devices.some((d) => d.driver === 'sump')
+  const several = useStore((s) => s.moreDevices.length > 0)
+  const moreConnected = useStore((s) => s.moreDevices.every((m) => s.devices.some((d) => d.id === m.id)))
   const busy = isBusy(status)
   const readOnly = Boolean(bridge.readOnly)
 
@@ -178,33 +162,10 @@ export function TopBar() {
 
       <div className="controls">
         <div className="field-group">
-          <label className="field">
+          <div className="field">
             <span className="field-label">Device</span>
             <div className="field-row">
-              <select
-                value={deviceId ?? ''}
-                onChange={(e) => {
-                  if (e.target.value === CONNECT_SERIAL_OPTION_VALUE) {
-                    set({ serialConnectOpen: true })
-                    return
-                  }
-                  selectDevice(e.target.value)
-                }}
-                disabled={busy}
-              >
-                {devices.map((d) => (
-                  <option key={d.id} value={d.id}>
-                    {d.name}
-                    {d.driver === 'sigrok' ? ' via sigrok-cli' : ''}
-                    {d.id === deviceId && !deviceConnected ? ' (disconnected)' : ''}
-                  </option>
-                ))}
-                <optgroup label="Serial / SUMP">
-                  <option value={CONNECT_SERIAL_OPTION_VALUE}>
-                    {hasSerialOrPaired ? 'Manage / connect serial devices…' : 'Connect serial / SUMP device…'}
-                  </option>
-                </optgroup>
-              </select>
+              <DevicePicker busy={busy} />
               <button
                 className="icon-btn"
                 title={scanning ? 'Scanning for devices…' : 'Rescan devices'}
@@ -214,34 +175,39 @@ export function TopBar() {
                 <RefreshCw size={14} />
               </button>
             </div>
-          </label>
+          </div>
           <SerialConnectPopover busy={busy} />
         </div>
 
-        <label className="field">
-          <span className="field-label">Sample rate</span>
-          <select value={samplerate} onChange={(e) => set({ samplerate: Number(e.target.value) })} disabled={busy}>
-            {(dev?.samplerates ?? [samplerate]).map((r) => (
-              <option key={r} value={r}>
-                {fmtRate(r)}
-              </option>
-            ))}
-          </select>
-        </label>
+        {!several && (
+          <label className="field">
+            <span className="field-label">Sample rate</span>
+            <select value={samplerate} onChange={(e) => set({ samplerate: Number(e.target.value) })} disabled={busy}>
+              {(dev?.samplerates ?? [samplerate]).map((r) => (
+                <option key={r} value={r}>
+                  {fmtRate(r)}
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
 
         <label className="field">
           <span className="field-label">Duration</span>
           <select
-            value={effectiveDurationValue(duration, samplerate, dev?.maxSamples)}
+            value={several ? duration : effectiveDurationValue(duration, samplerate, dev?.maxSamples)}
             onChange={(e) => set({ duration: Number(e.target.value) })}
             disabled={busy}
             title={
-              dev?.maxSamples
+              dev?.maxSamples && !several
                 ? `Hardware buffer limit: ${dev.maxSamples.toLocaleString('en-US')} samples max (${fmtTime(dev.maxSamples / Math.max(samplerate, 1))} at ${fmtRate(samplerate)}). Lower the sample rate for a longer capture window.`
                 : undefined
             }
           >
-            {bufferedDurationOptions(samplerate, dev?.maxSamples).map((opt) => (
+            {(several
+              ? DURATIONS.map((d) => ({ value: d, label: d === 0 ? 'Until stopped' : fmtTime(d) }))
+              : bufferedDurationOptions(samplerate, dev?.maxSamples)
+            ).map((opt) => (
               <option key={opt.value} value={opt.value}>
                 {opt.label}
               </option>
@@ -249,7 +215,7 @@ export function TopBar() {
           </select>
         </label>
 
-        {dev?.voltageThreshold && (
+        {dev?.voltageThreshold && !several && (
           <label className="field">
             <span className="field-label">Threshold</span>
             <select
@@ -258,14 +224,7 @@ export function TopBar() {
               onChange={(e) => set({ voltageThreshold: Number(e.target.value) })}
               disabled={busy}
             >
-              {thresholdOptions(dev.voltageThreshold.min, dev.voltageThreshold.max, dev.voltageThreshold.step).map((v) => {
-                const key = v.toFixed(1)
-                return (
-                  <option key={key} value={key}>
-                    {THRESHOLD_PRESET_LABELS[key] ?? `${key} V`}
-                  </option>
-                )
-              })}
+              <ThresholdOptions spec={dev.voltageThreshold} />
             </select>
           </label>
         )}
@@ -276,7 +235,7 @@ export function TopBar() {
       </div>
 
       <div className="spacer" />
-      {dev?.note && !dev.needsWinusbDriver && (
+      {dev?.note && !several && !dev.needsWinusbDriver && (
         <div className="device-note" title={dev.note}>
           {dev.note}
         </div>
@@ -307,22 +266,24 @@ export function TopBar() {
       <button className="icon-btn ghost" title="Clear capture" onClick={clearCapture} disabled={busy || status.samples === 0}>
         <Trash2 size={16} />
       </button>
-      <CaptureButton busy={busy} deviceConnected={deviceConnected} />
+      <CaptureButton busy={busy} deviceConnected={deviceConnected && moreConnected} />
     </header>
   )
 }
 
 export function WinUsbDriverBanner() {
-  const devices = useStore((s) => s.devices)
-  const deviceId = useStore((s) => s.deviceId)
-  const deviceConnected = useStore((s) => s.deviceConnected)
+  useStore((s) => s.devices)
+  useStore((s) => s.deviceId)
+  useStore((s) => s.deviceConnected)
   const installingDriver = useStore((s) => s.installingDriver)
   const driverPromptDeviceId = useStore((s) => s.driverPromptDeviceId)
   const busy = isBusy(useStore((s) => s.status))
-  const dev = devices.find((d) => d.id === deviceId)
-  const needsDriver = Boolean(deviceConnected && dev && (dev.needsWinusbDriver || driverPromptDeviceId === dev.id))
+  useStore((s) => s.moreDevices)
+  const dev = chosenDevices()
+    .map((c) => c.device)
+    .find((d) => d && (d.needsWinusbDriver || driverPromptDeviceId === d.id))
 
-  if (bridge.readOnly || !needsDriver || !dev) return null
+  if (bridge.readOnly || !dev) return null
 
   return (
     <div className="winusb-banner" role="alert">
@@ -344,17 +305,18 @@ export function WinUsbDriverBanner() {
 }
 
 export function LinuxUdevBanner() {
-  const devices = useStore((s) => s.devices)
-  const deviceId = useStore((s) => s.deviceId)
-  const deviceConnected = useStore((s) => s.deviceConnected)
+  useStore((s) => s.devices)
+  useStore((s) => s.deviceId)
+  useStore((s) => s.deviceConnected)
   const installingUdev = useStore((s) => s.installingUdev)
   const linuxUdevPromptDeviceId = useStore((s) => s.linuxUdevPromptDeviceId)
   const linuxUdevFallbackCmd = useStore((s) => s.linuxUdevFallbackCmd)
   const scanning = useStore((s) => s.scanning)
   const busy = isBusy(useStore((s) => s.status))
-  const dev = devices.find((d) => d.id === deviceId)
+  useStore((s) => s.moreDevices)
+  const dev = chosenDevices().find((c) => c.id === linuxUdevPromptDeviceId)?.device
 
-  if (bridge.readOnly || !deviceConnected || !dev || linuxUdevPromptDeviceId !== dev.id) return null
+  if (bridge.readOnly || !dev) return null
 
   return (
     <div className="winusb-banner" role="alert" data-testid="linux-udev-banner">
@@ -420,11 +382,11 @@ export function LinuxUdevBanner() {
 
 export function OverrunRetryBanner() {
   const overrunRetry = useStore((s) => s.overrunRetry)
-  const deviceId = useStore((s) => s.deviceId)
+  useStore((s) => s.deviceId)
   const deviceConnected = useStore((s) => s.deviceConnected)
   const busy = isBusy(useStore((s) => s.status))
 
-  if (bridge.readOnly || !overrunRetry || overrunRetry.deviceId !== deviceId) return null
+  if (bridge.readOnly || !overrunRetry || !chosenDevices().some((c) => c.id === overrunRetry.deviceId)) return null
 
   return (
     <div className="winusb-banner overrun-banner" role="alert" data-testid="overrun-retry-banner">
@@ -545,7 +507,8 @@ function CaptureButton({ busy, deviceConnected }: { busy: boolean; deviceConnect
   const duration = useStore((s) => s.duration)
   const rate = useStore((s) => s.samplerate)
   const maxSamples = useStore((s) => s.devices.find((d) => d.id === s.deviceId)?.maxSamples)
-  const limit = effectiveSampleLimit(duration, rate, maxSamples)
+  const several = useStore((s) => s.moreDevices.length > 0)
+  const limit = several ? duration * status.samplerate : effectiveSampleLimit(duration, rate, maxSamples)
   const pct = busy && limit > 0 ? Math.min(100, (status.samples / limit) * 100) : 0
   const label =
     status.state === 'starting' ? status.message || 'Starting…' : status.state === 'waiting' ? 'Armed' : busy ? 'Stop' : 'Start'
@@ -726,11 +689,13 @@ function TriggerChip() {
   const [open, setOpen] = useState(false)
   const [filter, setFilter] = useState('')
   const ref = useRef<HTMLDivElement>(null)
+  const tags = useDeviceTags()
+  const nameOf = (c: { index: number; name: string }) => channelTitle(c, tags)
   const active = channels.filter((c) => c.trigger)
   const byIndex = [...channels].sort((a, b) => a.index - b.index)
   const q = filter.trim().toLowerCase()
   const filtered = q
-    ? byIndex.filter((c) => c.name.toLowerCase().includes(q) || `d${c.index}`.includes(q))
+    ? byIndex.filter((c) => nameOf(c).toLowerCase().includes(q) || `d${ownChannel(c.index)}`.includes(q))
     : byIndex
 
   useEffect(() => {
@@ -743,9 +708,9 @@ function TriggerChip() {
     return () => window.removeEventListener('mousedown', close)
   }, [open])
 
-  const summaryParts = active.map((c) => `${c.name} ${COND_LABEL[c.trigger!].split(' ')[0]}`)
+  const summaryParts = active.map((c) => `${nameOf(c)} ${COND_LABEL[c.trigger!].split(' ')[0]}`)
   if (pulseTrigger) {
-    const ch = channels.find((c) => c.index === pulseTrigger.channel)?.name ?? `D${pulseTrigger.channel}`
+    const ch = nameOf(channels.find((c) => c.index === pulseTrigger.channel) ?? { index: pulseTrigger.channel, name: `D${ownChannel(pulseTrigger.channel)}` })
     summaryParts.push(`${ch} ${pulseTrigger.high ? 'H' : 'L'}${pulseTrigger.mode === 'less' ? '<' : '>'}${fmtTime(pulseTrigger.durationS)}`)
   }
   const hasTrigger = summaryParts.length > 0
@@ -777,8 +742,8 @@ function TriggerChip() {
             {filtered.map((c) => (
               <div key={c.index} className="trig-row">
                 <span className="ch-bar sm" style={{ background: c.color }} />
-                <span className="trig-name" title={`D${c.index} · ${c.name}`}>
-                  {c.name}
+                <span className="trig-name" title={`D${ownChannel(c.index)} · ${nameOf(c)}`}>
+                  {nameOf(c)}
                 </span>
                 <select value={c.trigger ?? ''} onChange={(e) => setTrigger(c.index, (e.target.value || null) as any)}>
                   <option value="">—</option>
@@ -808,7 +773,7 @@ function TriggerChip() {
                 <select value={pulseTrigger.channel} onChange={(e) => updatePulse({ channel: Number(e.target.value) })}>
                   {byIndex.map((c) => (
                     <option key={c.index} value={c.index}>
-                      {c.name}
+                      {nameOf(c)}
                     </option>
                   ))}
                 </select>

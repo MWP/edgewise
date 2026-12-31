@@ -1,5 +1,7 @@
 // Linux udev USB permission banner & one-click pkexec setup (issue #185):
 // EDGEWISE_PLATFORM=linux node scripts/ui.mjs scripts/checks/linux-udev-prompt.mjs
+import { devicePicker } from './device-picker.mjs'
+
 const expect = (ok, what) => {
   if (!ok) throw new Error(what)
   console.log(`ok ${what}`)
@@ -52,9 +54,9 @@ export default async ({ page, app, shot }) => {
 
   try {
     await page.locator('.icon-btn[title="Rescan devices"]').click()
-    const deviceSelect = page.locator('.field', { hasText: 'Device' }).locator('select')
+    const deviceSelect = devicePicker(page)
     await page.waitForFunction(
-      () => Array.from(document.querySelectorAll('select option')).some((o) => o.value === 'fx2:0925:3881:77'),
+      () => Array.from(document.querySelectorAll('.device-row button')).some((o) => o.value === 'fx2:0925:3881:77'),
       null,
       { timeout: 10_000 }
     )

@@ -2,6 +2,7 @@
 //
 // Resizes a digital and an analog demo channel by their labels' bottom edges, checks
 // that rows move without being reordered, that heights survive a reload, and both resets.
+import { devicePicker } from './device-picker.mjs'
 import { waitForAppReady } from './novel_features/helpers.mjs'
 
 const expect = (ok, what) => {
@@ -39,7 +40,7 @@ export default async ({ page, app, shot }) => {
   }
 
   await reset()
-  const device = page.locator('.field', { hasText: 'Device' }).locator('select')
+  const device = devicePicker(page)
   await device.selectOption(await device.locator('option', { hasText: 'Demo' }).first().getAttribute('value'))
   await capture()
   const before = { d0: await box('ch:0'), d1: await box('ch:1'), a0: await box('an:0'), order: await order() }

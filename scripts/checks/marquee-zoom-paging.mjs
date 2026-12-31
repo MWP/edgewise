@@ -13,6 +13,8 @@
 // 6. Command Palette lists all new shortcuts and input focus guards prevent
 //    shortcuts from moving the waveform while typing.
 
+import { devicePicker } from './device-picker.mjs'
+
 const expect = (ok, what) => {
   if (!ok) throw new Error(what)
   console.log(`ok ${what}`)
@@ -27,7 +29,7 @@ const parseTime = (text) => {
 
 export default async ({ app, page, shot }) => {
   const mod = (await app.evaluate(() => process.platform)) === 'darwin' ? 'Meta' : 'Control'
-  const device = page.locator('.field', { hasText: 'Device' }).locator('select')
+  const device = devicePicker(page)
   const demo = await device.locator('option', { hasText: 'Demo' }).first().getAttribute('value')
   if ((await device.inputValue()) !== demo) await device.selectOption(demo)
   await page.locator('.field', { hasText: 'Duration' }).locator('select').selectOption({ value: '0.1' })

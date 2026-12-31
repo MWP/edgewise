@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { engine } from '../api'
 import { clampView } from '../actions'
+import { channelDevice, deviceParts, ownChannel, ownView, placementKey } from '../devices'
 import { fmtTime } from '../format'
 import { markerTooltipLabel, resolveMarkerRange } from '../markers'
 import { get, set, useStore } from '../store'
@@ -93,7 +94,7 @@ function popcnt32(x: number): number {
 /** Whole-capture activity strip with the visible window and trigger/marker/bookmark ticks. */
 export function Overview() {
   const ref = useRef<HTMLCanvasElement>(null)
-  const data = useRef<{ key: string; cols: BigUint64Array | null }>({ key: '', cols: null })
+  const data = useRef<{ key: string; cols: BigUint64Array[] | null }>({ key: '', cols: null })
   const status = useStore((s) => s.status)
   const view = useStore((s) => s.view)
   const plotWidth = useStore((s) => s.plotWidth)
@@ -154,23 +155,28 @@ export function Overview() {
       if (n <= 0) return
 
       if (cols) {
-        let maskLo = 0
-        let maskHi = 0
+        const words = cols.map((c) => new Uint32Array(c.buffer, c.byteOffset, c.byteLength >>> 2))
+        const maskLo = cols.map(() => 0)
+        const maskHi = cols.map(() => 0)
         let visCount = 0
         for (const c of channels) {
-          if (!c.visible) continue
+          const device = channelDevice(c.index)
+          if (!c.visible || device >= cols.length) continue
           visCount++
-          if (c.index >= 0 && c.index < 32) maskLo |= 1 << c.index
-          else if (c.index >= 32 && c.index < 64) maskHi |= 1 << (c.index - 32)
+          const own = ownChannel(c.index)
+          if (own < 32) maskLo[device] |= 1 << own
+          else maskHi[device] |= 1 << (own - 32)
         }
         const denom = Math.max(visCount, 8)
-        const u32 = new Uint32Array(cols.buffer, cols.byteOffset, cols.byteLength >>> 2)
         const loOff = IS_LITTLE_ENDIAN ? 2 : 3
         const hiOff = IS_LITTLE_ENDIAN ? 3 : 2
-        const count = cols.length >>> 1
+        const count = cols[0].length >>> 1
         for (let i = 0; i < count; i++) {
           const base = i << 2
-          const bits = popcnt32(u32[base + loOff] & maskLo) + popcnt32(u32[base + hiOff] & maskHi)
+          let bits = 0
+          for (let d = 0; d < words.length; d++) {
+            bits += popcnt32(words[d][base + loOff] & maskLo[d]) + popcnt32(words[d][base + hiOff] & maskHi[d])
+          }
           if (!bits) continue
           const frac = Math.min(1, bits / denom)
           const bh = 3 + frac * (h - 8)
@@ -255,10 +261,16 @@ export function Overview() {
       }
     }
 
-    const key = `${status.captureId}:${status.samples}:${cv.width}`
+    const key = `${status.captureId}:${status.samples}:${placementKey(status)}:${cv.width}`
     if (key !== data.current.key && status.samples > 0) {
       data.current.key = key
-      engine.render(0, status.samples / cv.width, cv.width).then((d) => {
+      const whole = { start: 0, spp: status.samples / cv.width }
+      Promise.all(
+        deviceParts(status).map((part, device) => {
+          const { start, spp } = ownView(whole, part)
+          return engine.render(start, spp, cv.width, device)
+        })
+      ).then((d) => {
         data.current.cols = d
         if (!cancelled) paint()
       })
@@ -270,7 +282,7 @@ export function Overview() {
     return () => {
       cancelled = true
     }
-  }, [status.captureId, status.samples, status.trigger, view, plotWidth, channels, markers, markerRange, indicators, hoveredIds, size.w, size.h, theme])
+  }, [status.captureId, status.samples, status.devices, status.trigger, view, plotWidth, channels, markers, markerRange, indicators, hoveredIds, size.w, size.h, theme])
 
   const jump = (e: React.PointerEvent) => {
     if (e.buttons !== 1) return

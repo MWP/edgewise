@@ -7,6 +7,8 @@
 // to 10 ms after the end, that panning stops 10 ms past either end, and that F
 // fits the capture exactly. Records a GIF of zooming out and saves a screenshot
 // of the fully zoomed-out view.
+import { devicePicker } from './device-picker.mjs'
+
 const expect = (ok, what) => {
   if (!ok) throw new Error(what)
   console.log(`ok ${what}`)
@@ -20,7 +22,7 @@ const parseTime = (text) => {
 }
 
 export default async ({ page, shot, rec }) => {
-  const device = page.locator('.field', { hasText: 'Device' }).locator('select')
+  const device = devicePicker(page)
   const demo = await device.locator('option', { hasText: 'Demo' }).first().getAttribute('value')
   if ((await device.inputValue()) !== demo) await device.selectOption(demo)
   await page.locator('.field', { hasText: 'Duration' }).locator('select').selectOption({ value: '1' })

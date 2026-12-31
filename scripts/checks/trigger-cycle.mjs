@@ -4,6 +4,8 @@
 // Clicks the first channel's trigger button six times. After each click it
 // records the button text, the top-bar trigger chip and the tooltip, saves a
 // screenshot, and checks them against the expected cycle.
+import { devicePicker } from './device-picker.mjs'
+
 const EXPECTED = [
   { button: 'Rising', chip: '↑', hint: 'Trigger: Rising' },
   { button: 'Falling', chip: '↓', hint: 'Trigger: Falling' },
@@ -15,7 +17,7 @@ const EXPECTED = [
 const ICON = { Rising: 'arrow-up-right', Falling: 'arrow-down-right', 'Any edge': 'arrow-up-down', High: 'chevrons-up', Low: 'chevrons-down', '': 'zap' }
 
 export default async ({ page, shot }) => {
-  const device = page.locator('.field', { hasText: 'Device' }).locator('select')
+  const device = devicePicker(page)
   const demo = await device.locator('option', { hasText: 'Demo' }).first().getAttribute('value')
   if ((await device.inputValue()) !== demo) await device.selectOption(demo)
 

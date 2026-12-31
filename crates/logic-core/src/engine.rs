@@ -5,7 +5,7 @@
 use crate::analog::AnalogChannelMeta;
 use crate::analyze::{self, AnalogStats, Anomaly, AutoDetectResult, ChannelStats};
 use crate::bursts::{self, SegmentDetail, SegmentPage};
-use crate::capture::{channel_mask, Capture, Snapshot, MAX_CHANNELS};
+use crate::capture::{Capture, Snapshot, MAX_CHANNELS};
 use crate::contracts::{self, TimingContractResult, TimingContractRule};
 use crate::decoders::{self, Annotation, DecoderConfig, FilteredPage, ProtocolFrame, TerminalLine};
 use crate::devices;
@@ -18,7 +18,7 @@ use crate::pipeline::{self, PipelineSpec, PipelineTraceReport};
 use crate::session::{EdgewiseSession, SegmentRuleMode};
 use crate::sim::{self, BusFormat, BusSpan, SimInspectResult, SimulationData, SimulationMeta, StateSpan};
 use crate::recording::{Group, Member, Recording};
-use crate::timeline::{self, Part, Placement, Timeline, ANALOG_PER_DEVICE, MAX_DEVICES};
+use crate::timeline::{self, join_channel, split_analog, split_channel, Part, Placement, Timeline, ANALOG_PER_DEVICE, MAX_DEVICES};
 use crate::trigger::{PulseTrigger, TriggerTerm};
 use parking_lot::{Mutex, RwLock};
 use serde::{Deserialize, Serialize};
@@ -283,6 +283,8 @@ impl DecoderSource {
 
 struct Decoder {
     source: DecoderSource,
+    /// Device whose samples an external decoder reads.
+    device: usize,
     rows: Arc<RwLock<Vec<Vec<Annotation>>>>,
     frames: Arc<RwLock<Vec<ProtocolFrame>>>,
     cancel: Arc<AtomicBool>,
@@ -784,15 +786,19 @@ impl Engine {
         }
     }
 
+    /// Renames a device of the current capture.
+    pub fn set_device_name(&self, device: usize, name: &str) {
+        if let Some(p) = self.parts.lock().get_mut(device) {
+            p.name = name.to_string();
+        }
+    }
+
+    /// Pulse under `sample`. Positions and lengths are on the time axis.
     pub fn measure(&self, channel: u8, sample: u64) -> Option<Measurement> {
-        let s = self.snapshot();
-        if sample >= s.len {
-            return None;
-        }
-        let m = channel_mask(channel);
-        if m == 0 {
-            return None;
-        }
+        let t = self.timeline();
+        let (part, m) = t.channel(channel)?;
+        let (s, at) = (&part.snap, part.at);
+        let sample = at.sample_at(sample).filter(|&i| i < s.len)?;
         let high = s.get(sample) & m != 0;
         let start = s.prev_change(m, sample).unwrap_or(0);
         let next = s.next_change(m, sample);
@@ -806,7 +812,54 @@ impl Engine {
             }
             _ => (None, None),
         };
-        Some(Measurement { high, start, end, period, high_time })
+        let length = |n: u64| (n as f64 * at.step).round() as u64;
+        Some(Measurement {
+            high,
+            start: at.to_axis(start),
+            end: at.to_axis(end),
+            period: period.map(length),
+            high_time: high_time.map(length),
+        })
+    }
+
+    /// Next edge after axis position `from`, or the last one before it.
+    pub fn find_edge(&self, channel: u8, from: u64, forward: bool) -> Option<u64> {
+        let t = self.timeline();
+        if forward {
+            t.next_change(channel, from)
+        } else {
+            t.prev_change(channel, from.saturating_sub(1))
+        }
+    }
+
+    /// First and last transition of the burst at `sample` on a channel.
+    pub fn burst_at(&self, channel: u8, sample: u64, max_gap: f64, tolerance: f64) -> Option<(u64, u64)> {
+        let t = self.timeline();
+        let (p, m) = t.channel(channel)?;
+        let own = |len: f64| (len / p.at.step).ceil() as u64;
+        let i = p.at.sample_at(sample)?;
+        let (a, b) = p.snap.burst_at(m, i, own(max_gap), own(tolerance), 10_000)?;
+        Some((p.at.to_axis(a), p.at.to_axis(b)))
+    }
+
+    /// One device's recording, for calls that use its own sample numbers.
+    pub fn device_snapshot(&self, device: usize) -> Snapshot {
+        self.parts.lock().get(device).map_or_else(Snapshot::empty, |p| p.capture.snapshot())
+    }
+
+    pub fn analog_value_at(&self, channel: usize, sample: u64) -> Option<f32> {
+        let (device, ch) = split_analog(channel);
+        let t = self.timeline();
+        let p = t.part(device)?;
+        p.snap.analog.value_at(ch, p.at.sample_at(sample)?)
+    }
+
+    pub fn analog_range(&self, channel: usize, start: u64, end: u64) -> Option<(f32, f32)> {
+        let (device, ch) = split_analog(channel);
+        let t = self.timeline();
+        let p = t.part(device)?;
+        let (a, b) = p.at.range(start, end);
+        p.snap.analog.range(ch, a, b)
     }
 
     pub fn load(&self, path: &std::path::Path) -> Result<Vec<String>, String> {
@@ -1003,11 +1056,21 @@ impl Engine {
     // ---- signal intelligence, stats & exports ----
 
     pub fn channel_stats(&self, start: u64, end: u64) -> Vec<ChannelStats> {
-        analyze::channel_stats(&self.snapshot(), start, end)
+        let mut all = Vec::new();
+        for (d, p) in self.timeline().parts.iter().enumerate() {
+            let (a, b) = p.at.range(start, end);
+            all.extend(analyze::channel_stats(&p.snap, a, b).into_iter().map(|s| ChannelStats { channel: join_channel(d, s.channel), ..s }));
+        }
+        all
     }
 
     pub fn analog_stats(&self, start: u64, end: u64) -> Vec<AnalogStats> {
-        analyze::analog_stats(&self.snapshot(), start, end)
+        let mut all = Vec::new();
+        for (d, p) in self.timeline().parts.iter().enumerate() {
+            let (a, b) = p.at.range(start, end);
+            all.extend(analyze::analog_stats(&p.snap, a, b).into_iter().map(|s| AnalogStats { channel: timeline::join_analog(d, s.channel), ..s }));
+        }
+        all
     }
 
     pub fn auto_detect(&self) -> AutoDetectResult {
@@ -1019,7 +1082,8 @@ impl Engine {
     }
 
     pub fn detect_uart_baud(&self, channel: u8, invert: bool) -> Option<f64> {
-        analyze::detect_uart_baud(&self.snapshot(), channel, invert)
+        let (device, ch) = split_channel(channel);
+        analyze::detect_uart_baud(&self.device_snapshot(device), ch, invert)
     }
 
     fn snapshot_decoder_data(&self, filter_id: Option<u32>) -> Vec<(u32, String, Vec<String>, Vec<Vec<Annotation>>)> {
@@ -1038,7 +1102,12 @@ impl Engine {
             .collect();
         drop(decs);
         list.sort_by_key(|x| x.0);
-        list.into_iter().map(|(id, name, rnames, rows)| (id, name, rnames, rows.read().clone())).collect()
+        list.into_iter()
+            .map(|(id, name, rnames, rows)| {
+                let rows = self.decoder_placement(id).place_rows(&rows.read());
+                (id, name, rnames, rows)
+            })
+            .collect()
     }
 
     fn snapshot_reference_decoders(&self, channel_names: &[String]) -> Vec<ReferenceDecoder> {
@@ -1272,7 +1341,10 @@ impl Engine {
         drop(decs);
         list.sort_by_key(|x| x.0);
         list.into_iter()
-            .map(|(id, cfg, rows)| (id, cfg, rows.read().clone()))
+            .map(|(id, cfg, rows)| {
+                let rows = self.decoder_placement(id).place_rows(&rows.read());
+                (id, cfg, rows)
+            })
             .collect()
     }
 
@@ -1308,15 +1380,15 @@ impl Engine {
     }
 
     pub fn export_annotations(&self, decoder_id: Option<u32>, format: &str, path: &std::path::Path) -> Result<usize, String> {
-        let snap = self.snapshot();
+        let t = self.timeline();
         let decs: Vec<(String, Vec<String>, Vec<Vec<Annotation>>)> = self
             .snapshot_decoder_data(decoder_id)
             .into_iter()
             .map(|(_, name, rnames, rows)| (name, rnames, rows))
             .collect();
         match format {
-            "json" => crate::formats::export_annotations_json(&decs, snap.meta.samplerate, snap.meta.trigger, path),
-            _ => crate::formats::export_annotations_csv(&decs, snap.meta.samplerate, snap.meta.trigger, path),
+            "json" => crate::formats::export_annotations_json(&decs, t.samplerate, t.trigger, path),
+            _ => crate::formats::export_annotations_csv(&decs, t.samplerate, t.trigger, path),
         }
     }
 
@@ -1329,6 +1401,7 @@ impl Engine {
             id,
             Decoder {
                 source: DecoderSource::Native(config),
+                device: 0,
                 rows: Arc::new(RwLock::new(vec![Vec::new(); rows])),
                 frames: Arc::new(RwLock::new(Vec::new())),
                 cancel: Arc::new(AtomicBool::new(false)),
@@ -1354,6 +1427,7 @@ impl Engine {
             id,
             Decoder {
                 source: DecoderSource::External { kind, name, row_names },
+                device: 0,
                 rows: Arc::new(RwLock::new(vec![Vec::new(); rows])),
                 frames: Arc::new(RwLock::new(Vec::new())),
                 cancel: Arc::new(AtomicBool::new(false)),
@@ -1375,6 +1449,41 @@ impl Engine {
                 *rows = vec![Vec::new(); row_count];
             }
         }
+    }
+
+    /// Tell which device's samples an external decoder reads; its results are placed accordingly.
+    pub fn set_external_decoder_device(&self, id: u32, device: usize) {
+        if let Some(d) = self.decoders.lock().get_mut(&id) {
+            d.device = device;
+        }
+    }
+
+    /// Device a decoder reads, following stacked decoders down to the one with channels.
+    pub fn decoder_device(&self, id: u32) -> usize {
+        Self::device_of(&self.decoders.lock(), id)
+    }
+
+    fn device_of(decs: &HashMap<u32, Decoder>, mut id: u32) -> usize {
+        // Bounded, as a broken configuration could name itself as its parent.
+        for _ in 0..=decs.len() {
+            let Some(d) = decs.get(&id) else { return 0 };
+            let Some(cfg) = d.source.native() else { return d.device };
+            match cfg.parent_id() {
+                Some(parent) if cfg.is_stacked() => id = parent,
+                _ => return diff::on_device(cfg).ok().flatten().map_or(0, |(device, _)| device),
+            }
+        }
+        0
+    }
+
+    /// Where a decoder's results belong on the time axis.
+    fn decoder_placement(&self, id: u32) -> Placement {
+        let device = self.decoder_device(id);
+        self.timeline().part(device).map_or(Placement::IDENTITY, |p| p.at)
+    }
+
+    fn decoder_rate(&self, id: u32) -> u64 {
+        self.device_snapshot(self.decoder_device(id)).meta.samplerate
     }
 
     pub fn set_external_decoder_busy(&self, id: u32, busy: bool) {
@@ -1425,8 +1534,10 @@ impl Engine {
     }
 
     /// Retrieve structured protocol frames emitted by a native or external parent decoder.
+    ///
+    /// Positions are the device's own sample numbers, as further decoding needs them.
     pub fn decoder_frames(&self, id: u32) -> DecoderFrames {
-        let snap = self.snapshot();
+        let snap = self.device_snapshot(self.decoder_device(id));
         let capture_id = self.capture_id.load(Ordering::Relaxed);
         let (frames_arc, busy) = match self.decoders.lock().get(&id) {
             Some(d) => (Some(d.frames.clone()), d.busy.load(Ordering::Acquire)),
@@ -1444,8 +1555,23 @@ impl Engine {
 
     /// Extract edge-change transitions on `channel_mask` via the mipmap summary tree
     /// for efficient out-of-process decoding.
-    pub fn extract_transitions(&self, channel_mask: u64, max_transitions: usize) -> TransitionStream {
-        let snap = self.snapshot();
+    ///
+    /// Reads one device with its own channel and sample numbers; `on_axis` gives positions on the time axis instead.
+    pub fn extract_transitions(&self, channel_mask: u64, max_transitions: usize, device: usize, on_axis: bool) -> TransitionStream {
+        let mut stream = self.device_transitions(channel_mask, max_transitions, device);
+        if on_axis {
+            let t = self.timeline();
+            if let Some(p) = t.part(device) {
+                stream.transitions.iter_mut().for_each(|tr| tr.0 = p.at.to_axis(tr.0));
+                stream.samplerate = t.samplerate;
+                stream.total_samples = t.len();
+            }
+        }
+        stream
+    }
+
+    fn device_transitions(&self, channel_mask: u64, max_transitions: usize, device: usize) -> TransitionStream {
+        let snap = self.device_snapshot(device);
         let capture_id = self.capture_id.load(Ordering::Relaxed);
         if snap.len == 0 {
             return TransitionStream {
@@ -1495,11 +1621,18 @@ impl Engine {
     /// structured `ProtocolFrame`s (on non-wasm32) and store both visual annotations and emitted
     /// frames for downstream multi-level stacking.
     pub fn decode(&self, id: u32) {
-        let snap = self.snapshot();
+        let snap = self.device_snapshot(self.decoder_device(id));
         let mut decs = self.decoders.lock();
         let (config, rows, frames, busy, cancel) = {
             let Some(d) = decs.get_mut(&id) else { return };
-            let Some(config) = d.source.native().cloned() else { return };
+            // The decoder sees only its device, whose channels it knows by their own numbers.
+            let Some(config) = d.source.native().and_then(|c| match diff::on_device(c) {
+                Ok(Some((_, own))) => Some(own),
+                Ok(None) => Some(c.clone()),
+                Err(_) => None,
+            }) else {
+                return;
+            };
             d.cancel.store(true, Ordering::Relaxed);
             let cancel = Arc::new(AtomicBool::new(false));
             d.cancel = cancel.clone();
@@ -1570,7 +1703,13 @@ impl Engine {
             None => return vec![],
         };
         let rows = rows.read();
-        rows.get(row).map_or(vec![], |r| decoders::query(r, start, end, min_w, limit))
+        let at = self.decoder_placement(id);
+        let Some(r) = rows.get(row) else { return vec![] };
+        if at.is_identity() {
+            return decoders::query(r, start, end, min_w, limit);
+        }
+        let own = |pos: u64| at.sample_at(pos).unwrap_or(0);
+        at.place(decoders::query(r, own(start), own(end).saturating_add(1), min_w / at.step, limit))
     }
 
     /// Page through all annotations of a row, for the data table.
@@ -1582,7 +1721,7 @@ impl Engine {
         let rows = rows.read();
         let Some(r) = rows.get(row) else { return (0, vec![]) };
         let end = (offset + limit).min(r.len());
-        (r.len(), r[offset.min(end)..end].to_vec())
+        (r.len(), self.decoder_placement(id).place(r[offset.min(end)..end].to_vec()))
     }
 
     /// Filtered & searched page through a row's annotations, preserving original indices.
@@ -1603,19 +1742,23 @@ impl Engine {
         let Some(r) = rows.get(row) else {
             return FilteredPage { total: 0, total_all: 0, items: vec![] };
         };
-        decoders::search_page(r, offset, limit, query, class_filter)
+        let mut page = decoders::search_page(r, offset, limit, query, class_filter);
+        self.decoder_placement(id).place_spans(page.items.iter_mut().map(|a| (&mut a.start, &mut a.end)));
+        page
     }
 
     /// Reconstruct timestamped console/terminal lines from a decoder row.
     pub fn annotation_terminal(&self, id: u32, row: usize, max_lines: usize) -> Vec<TerminalLine> {
-        let rate = self.snapshot().meta.samplerate;
+        let rate = self.decoder_rate(id);
         let rows = match self.decoders.lock().get(&id) {
             Some(d) => d.rows.clone(),
             None => return vec![],
         };
         let rows = rows.read();
         let Some(r) = rows.get(row) else { return vec![] };
-        decoders::terminal_lines(r, rate, max_lines)
+        let mut lines = decoders::terminal_lines(r, rate, max_lines);
+        self.decoder_placement(id).place_spans(lines.iter_mut().map(|l| (&mut l.start, &mut l.end)));
+        lines
     }
 
     /// Index of the first annotation in `row` ending at or after `sample`.
@@ -1625,6 +1768,7 @@ impl Engine {
             None => return 0,
         };
         let rows = rows.read();
+        let sample = self.decoder_placement(id).sample_at(sample).unwrap_or(0);
         rows.get(row).map_or(0, |r| r.partition_point(|a| a.end < sample))
     }
 
@@ -1637,7 +1781,7 @@ impl Engine {
         limit: usize,
         query: &str,
     ) -> SegmentPage {
-        let rate = self.snapshot().meta.samplerate;
+        let rate = self.decoder_rate(id);
         let (config, rows_arc) = match self.decoders.lock().get(&id) {
             Some(d) => match &d.source {
                 DecoderSource::Native(cfg) => (cfg.clone(), d.rows.clone()),
@@ -1649,7 +1793,9 @@ impl Engine {
         };
         let rows = rows_arc.read();
         let segs = bursts::segment_decoder(id, &config, &rows, rate, rule);
-        bursts::segment_page(&segs, offset, limit, query)
+        let mut page = bursts::segment_page(&segs, offset, limit, query);
+        self.decoder_placement(id).place_spans(page.items.iter_mut().map(|s| (&mut s.start, &mut s.end)));
+        page
     }
 
     /// Return detailed fields and hex/ASCII metadata for a single 1-based segment index.
@@ -1659,7 +1805,7 @@ impl Engine {
         rule: &SegmentRuleMode,
         index: usize,
     ) -> Option<SegmentDetail> {
-        let rate = self.snapshot().meta.samplerate;
+        let rate = self.decoder_rate(id);
         let (config, rows_arc) = match self.decoders.lock().get(&id) {
             Some(d) => match &d.source {
                 DecoderSource::Native(cfg) => (cfg.clone(), d.rows.clone()),
@@ -1669,7 +1815,11 @@ impl Engine {
         };
         let rows = rows_arc.read();
         let segs = bursts::segment_decoder(id, &config, &rows, rate, rule);
-        bursts::segment_detail(&segs, index, &config, &rows)
+        let mut detail = bursts::segment_detail(&segs, index, &config, &rows)?;
+        let at = self.decoder_placement(id);
+        at.place_spans(detail.fields.iter_mut().map(|f| (&mut f.start, &mut f.end)));
+        at.place_spans([(&mut detail.segment.start, &mut detail.segment.end)].into_iter());
+        Some(detail)
     }
 }
 
@@ -1988,7 +2138,7 @@ esac"#,
         e.replace_capture(Arc::new(cap));
 
         // Extract transitions only on channels 0 & 1 (mask = 0b0011).
-        let ts = e.extract_transitions(0b0011, 1000);
+        let ts = e.extract_transitions(0b0011, 1000, 0, false);
         assert_eq!(ts.samplerate, 10_000_000);
         assert_eq!(ts.total_samples, 100);
         assert_eq!(ts.initial_value, 0);
@@ -2054,7 +2204,7 @@ esac"#,
         cap64.append(&raw_bytes);
         e.replace_capture(Arc::new(cap64));
         let mask = bit55 | bit63;
-        let ts64 = e.extract_transitions(mask, 1000);
+        let ts64 = e.extract_transitions(mask, 1000, 0, false);
         assert_eq!(ts64.channels, 64);
         assert_eq!(ts64.initial_value, bit63);
         assert_eq!(
@@ -2438,5 +2588,44 @@ $enddefinitions $end\n\
         assert!(!g.admit(0), "the block that ends the wait is dropped");
         assert!(g.admit(0) && !g.admit(1));
         assert!(!stops[0].load(Ordering::Relaxed) && stops[1].load(Ordering::Relaxed));
+    }
+
+    #[test]
+    fn decoders_run_on_their_own_device_and_land_on_the_axis() {
+        use crate::decoders::{UartConfig, UartConfig as U};
+        let e = Engine::new();
+        e.start(together(vec![device(devices::demo::ID, "Fast", 20_000_000, 0.1), device(devices::demo::SECOND_ID, "Slow", 4_000_000, 0.1)])).unwrap();
+        wait_done(&e, Duration::from_secs(10));
+        let uart = |channel| DecoderConfig::Uart(UartConfig { channel, ..U::default() });
+        let ids = [0, 64].map(|ch| e.add_decoder(uart(ch)));
+        for id in ids {
+            e.decode(id);
+        }
+        let t0 = Instant::now();
+        while ids.iter().any(|&id| e.decoder_busy(id)) && t0.elapsed() < Duration::from_secs(10) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(ids.map(|id| e.decoder_device(id)), [0, 1]);
+        let t = e.timeline();
+        for (id, ch) in ids.into_iter().zip([0u8, 64]) {
+            let (total, items) = e.annotation_page(id, 0, 0, 1000);
+            assert!(total > 20, "{total} on {ch}");
+            // Each byte starts on a falling edge of its own channel, give or take one of its samples.
+            for a in items.iter().skip(1).filter(|a| a.end - a.start > 1000) {
+                let edge = t.prev_change(ch, a.start + 6).unwrap();
+                assert!(a.start.abs_diff(edge) <= 6, "{} vs {edge} on {ch}", a.start);
+                let m = e.measure(ch, a.start + 6).unwrap();
+                assert_eq!((m.high, m.start), (false, edge));
+            }
+            let mid = &items[10];
+            let found = e.annotations(id, 0, mid.start, mid.end, 0.0, 10);
+            assert!(found.iter().any(|a| (a.start, a.end) == (mid.start, mid.end)));
+            assert!(e.annotation_index(id, 0, mid.start + 10) == 10);
+        }
+        let stats = e.channel_stats(0, u64::MAX);
+        assert_eq!((stats.len(), stats[8].channel, stats[15].channel), (16, 64, 71));
+        assert_eq!(e.analog_stats(0, u64::MAX).iter().map(|s| s.channel).collect::<Vec<_>>(), [0, 1, 16, 17]);
+        let mixed = DecoderConfig::I2c(crate::decoders::I2cConfig { scl: 1, sda: 66, ..Default::default() });
+        assert!(diff::on_device(&mixed).is_err());
     }
 }

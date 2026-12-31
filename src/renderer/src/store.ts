@@ -1,3 +1,5 @@
+import { useMemo } from 'react'
+import { channelDevice, channelIndexes, ownChannel, shortDeviceName, type MoreDevice } from './devices'
 import { create } from 'zustand'
 import { MARKER_COLORS } from './markers'
 import {
@@ -46,10 +48,12 @@ export const DECODER_COLORS = ['#7c6cff', '#22d3ee', '#ff9f43', '#51cf66', '#ff6
 export const BOOKMARK_COLORS = MARKER_COLORS
 export { MARKER_COLORS }
 
-export function makeChannels(n: number, names?: string[]): Channel[] {
-  return Array.from({ length: n }, (_, i) => ({
-    index: i,
-    name: names?.[i] ?? `D${i}`,
+/** Default channels for one device's channel count, or for several devices' counts. */
+export function makeChannels(counts: number | number[], names?: string[]): Channel[] {
+  const indexes = typeof counts === 'number' ? Array.from({ length: counts }, (_, i) => i) : channelIndexes(counts)
+  return indexes.map((index, i) => ({
+    index,
+    name: names?.[i] ?? `D${typeof counts === 'number' ? i : ownChannel(index)}`,
     color: PALETTE[i % PALETTE.length],
     visible: true,
     trigger: null
@@ -175,6 +179,12 @@ export interface State {
   devices: DeviceInfo[]
   deviceId: string | null
   deviceConnected: boolean
+  /** Short name of the first device when several are recorded; empty = made from its full name. */
+  deviceName: string
+  /** Devices recorded together with the first one. */
+  moreDevices: MoreDevice[]
+  /** Ids of the devices the channel list belongs to; empty for an opened file. */
+  channelDevices: string[]
   /** Remembered USB serial SUMP devices (auto-reconnected by VID/PID/serialNumber). */
   pairedSerialDevices: PairedSerialDevice[]
   /** Actionable auto-reconnect issues for currently plugged-in paired serial devices. */
@@ -257,6 +267,9 @@ export const useStore = create<State>(() => ({
   devices: [],
   deviceId: null,
   deviceConnected: true,
+  deviceName: '',
+  moreDevices: [],
+  channelDevices: [],
   pairedSerialDevices: [],
   pairedSerialIssues: [],
   dismissedSerialIssueKeys: [],
@@ -390,4 +403,27 @@ export function syncSystemTheme() {
   const resolved = resolveTheme(theme)
   setActiveResolvedTheme(resolved)
   if (get().resolvedTheme !== resolved) set({ resolvedTheme: resolved })
+}
+
+/** Short device names to show with channels, by device; empty while there is only one device. */
+export function deviceTags(s: State): string[] {
+  if (s.status.samples > 0 || s.status.devices?.length) return s.status.devices?.map((d) => d.name) ?? []
+  if (s.moreDevices.length === 0) return []
+  return [firstDeviceName(s), ...s.moreDevices.map((m) => m.name)]
+}
+
+export function firstDeviceName(s: Pick<State, 'deviceName' | 'devices' | 'deviceId' | 'moreDevices'>): string {
+  const taken = s.moreDevices.map((m) => m.name)
+  return s.deviceName || shortDeviceName(s.devices.find((d) => d.id === s.deviceId)?.name ?? 'Device', taken)
+}
+
+export function useDeviceTags(): string[] {
+  const key = useStore((s) => deviceTags(s).join('\n'))
+  return useMemo(() => (key ? key.split('\n') : []), [key])
+}
+
+/** A channel's name for lists, with its device's name if there are several. */
+export function channelTitle(c: { index: number; name: string }, tags: string[]): string {
+  const tag = tags[channelDevice(c.index)]
+  return tag ? `${tag} · ${c.name}` : c.name
 }

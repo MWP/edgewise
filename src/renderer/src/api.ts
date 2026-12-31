@@ -9,6 +9,7 @@ import type {
   ChannelStats,
   DecoderConfig,
   DeviceInfo,
+  DeviceStart,
   DiffAnchor,
   EdgewiseSession,
   FilteredPage,
@@ -140,15 +141,21 @@ export const engine = {
     pretrigger: number
     pretriggerTime: number
     voltageThreshold?: number
+    /** Two or more devices to record together; replaces the single-device fields. */
+    devices?: DeviceStart[]
   }): Promise<void> => call('start', opts),
   stop: (): Promise<void> => call('stop'),
   /** Discards the capture and goes back to idle; ignored while capturing. */
   clear: (): Promise<void> => call('clear'),
   setGlitchFilter: (minSamples: number): Promise<void> => call('setGlitchFilter', minSamples),
+  /** Renames a device of the current capture. */
+  setDeviceName: (device: number, name: string): Promise<void> => call('setDeviceName', device, name),
   setSamplerate: (rate: number): Promise<void> => call('setSamplerate', rate),
   status: (): Promise<Status> => call('status'),
-  render: (start: number, spp: number, width: number): Promise<BigUint64Array> => call('render', start, spp, width),
-  samples: (start: number, count: number): Promise<BigUint64Array> => call('samples', start, count),
+  /** `render` and `samples` read one device, in its own samples. */
+  render: (start: number, spp: number, width: number, device = 0): Promise<BigUint64Array> =>
+    call('render', start, spp, width, device),
+  samples: (start: number, count: number, device = 0): Promise<BigUint64Array> => call('samples', start, count, device),
   analogRender: (channel: number, start: number, spp: number, width: number): Promise<Float32Array> =>
     call('analogRender', channel, start, spp, width),
   analogSamples: (channel: number, start: number, count: number): Promise<Float32Array> =>

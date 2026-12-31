@@ -6,6 +6,7 @@
 // firmware folder, and Start on it captures from the demo device instead. The
 // message box and folder picker are stubbed with scripted answers. Checks Cancel,
 // a folder without the file, then a folder with it (files copied, capture starts).
+import { devicePicker } from './device-picker.mjs'
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -57,7 +58,7 @@ export default async ({ page, app, shot }) => {
 
   const state = () => app.evaluate(() => ({ boxes: globalThis.__fw.boxes, starts: globalThis.__fw.starts, left: globalThis.__fw.answers.length }))
   const answer = (...a) => app.evaluate((_, a) => globalThis.__fw.answers.push(...a), a)
-  const device = page.locator('.field', { hasText: 'Device' }).locator('select')
+  const device = devicePicker(page)
   const start = page.locator('.capture-btn')
 
   try {

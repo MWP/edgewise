@@ -7,6 +7,8 @@
 // and +/- stay instant. Records the glide.
 
 // The status bar's time/div readout.
+import { devicePicker } from './device-picker.mjs'
+
 const perDivText = () => [...document.querySelectorAll('.statusbar .mono')].find((e) => e.textContent.endsWith('/ div'))?.textContent ?? ''
 
 // Samples the time/div readout each frame for `ms` after `act`; returns the distinct values in order.
@@ -32,7 +34,7 @@ const perDivDuring = async (page, act, ms = 700) => {
 
 export default async ({ app, page, shot, rec }) => {
   const mod = (await app.evaluate(() => process.platform)) === 'darwin' ? 'Meta' : 'Control'
-  const device = page.locator('.field', { hasText: 'Device' }).locator('select')
+  const device = devicePicker(page)
   const demo = await device.locator('option', { hasText: 'Demo' }).first().getAttribute('value')
   if ((await device.inputValue()) !== demo) await device.selectOption(demo)
   // Settings persist between runs, so add the UART decoder only once.

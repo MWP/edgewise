@@ -32,7 +32,7 @@ cargo build --release -p edgewise-cli
 
 ### `edgewise devices`
 
-List connected native USB/serial hardware (FX2, Saleae Logic 8, Raspberry Pi Pico, Sipeed SLogic, connected OLS/SUMP serial devices), optional `sigrok-cli` analyzers (`--rescan`), and the built-in `demo` generator:
+List connected native USB/serial hardware (FX2, Saleae Logic 8, Raspberry Pi Pico, Sipeed SLogic, connected OLS/SUMP serial devices), optional `sigrok-cli` analyzers (`--rescan`), and the built-in `demo` and `demo-2` generators:
 
 ```bash
 edgewise devices

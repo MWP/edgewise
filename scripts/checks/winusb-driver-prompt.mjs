@@ -3,6 +3,8 @@
 //
 // Stubs a Windows FX2 clone missing WinUSB so the banner and one-click
 // "Install USB driver" flow can be verified end-to-end in the built Electron app.
+import { devicePicker } from './device-picker.mjs'
+
 const expect = (ok, what) => {
   if (!ok) throw new Error(what)
   console.log(`ok ${what}`)
@@ -55,9 +57,9 @@ export default async ({ page, app, shot }) => {
   try {
     // Trigger a rescan so the stubbed FX2 board appears in the picker.
     await page.locator('.icon-btn[title="Rescan devices"]').click()
-    const deviceSelect = page.locator('.field', { hasText: 'Device' }).locator('select')
+    const deviceSelect = devicePicker(page)
     await page.waitForFunction(
-      () => Array.from(document.querySelectorAll('select option')).some((o) => o.value === 'fx2:0925:3881:42'),
+      () => Array.from(document.querySelectorAll('.device-row button')).some((o) => o.value === 'fx2:0925:3881:42'),
       null,
       { timeout: 10_000 }
     )

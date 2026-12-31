@@ -6,6 +6,7 @@
 //! the axis does so through [`Placement`].
 
 use crate::capture::{Snapshot, MAX_CHANNELS};
+use crate::decoders::Annotation;
 
 /// Most devices recorded together: a channel number has to fit in a byte.
 pub const MAX_DEVICES: usize = 4;
@@ -82,6 +83,25 @@ impl Placement {
         }
         let first = |p: u64| if p == u64::MAX { u64::MAX } else { (self.local(p as f64) - EPS).ceil().max(0.0) as u64 };
         (first(start), first(end))
+    }
+
+    /// Moves spans given in device samples to the axis.
+    pub fn place_spans<'a>(&self, spans: impl Iterator<Item = (&'a mut u64, &'a mut u64)>) {
+        if self.is_identity() {
+            return;
+        }
+        for (start, end) in spans {
+            (*start, *end) = (self.to_axis(*start), self.to_axis(*end));
+        }
+    }
+
+    pub fn place(&self, mut anns: Vec<Annotation>) -> Vec<Annotation> {
+        self.place_spans(anns.iter_mut().map(|a| (&mut a.start, &mut a.end)));
+        anns
+    }
+
+    pub fn place_rows(&self, rows: &[Vec<Annotation>]) -> Vec<Vec<Annotation>> {
+        rows.iter().map(|r| self.place(r.clone())).collect()
     }
 }
 

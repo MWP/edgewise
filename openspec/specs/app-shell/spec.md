@@ -51,6 +51,19 @@ On launch, and every 3 seconds while no capture is in progress, the UI SHALL ref
 - **WHEN** an FX2 board is plugged in while the demo device is selected
 - **THEN** the board appears in the device picker within about 3 seconds and the demo stays selected
 
+### Requirement: Choosing several devices
+The Device picker SHALL list each device with a tick box. Clicking a device's name SHALL select only that device; ticking further ones SHALL record from up to four devices together. With one device ticked, the top bar SHALL show its sample rate and threshold. With several, the picker SHALL show a short name, sample rate and, where the device has one, threshold for each. Short names SHALL be unique and editable. For a device whose memory fills before the chosen duration ends, the picker SHALL say when it will stop.
+
+Channel settings, decoders and row positions SHALL stay with their device when another is ticked or unticked; those of an unticked device SHALL be dropped once the channel list changes. A capture SHALL NOT start while a ticked device isn't connected, and the message SHALL name it. Prompts for firmware, drivers, USB access or a lower sample rate SHALL act on the device they concern.
+
+#### Scenario: Two devices
+- **WHEN** the user ticks a second device
+- **THEN** its channels are added to the channel list, each device's channels carry its short name, and the picker's button shows both names
+
+#### Scenario: Remembered devices
+- **WHEN** the app restarts with one of two remembered devices unplugged
+- **THEN** both are still ticked, the missing one is shown as disconnected, and the capture starts only once it is back or unticked
+
 ### Requirement: Status bar and notifications
 The status bar SHALL show the acquisition state (Ready, Starting, Waiting for trigger, Capturing, Done with a subtle neutral/muted completion indicator, Error), and, once samples exist, the sample count and time per grid division without duplicating the top bar's sample rate or duration controls. Errors from actions and failed captures SHALL appear as a notification in the status bar for 4 seconds.
 
@@ -77,7 +90,7 @@ When the `EDGEWISE_CDP_PORT` environment variable is set, the app SHALL expose t
 - **THEN** a DevTools client can connect on port 9333
 
 ### Requirement: Remembered capture settings
-The app SHALL remember the capture settings whenever they change and restore them the next time it launches. The remembered settings SHALL be the selected device, sample rate, duration, pre-trigger percentage, "Until stopped" pre-trigger time, each channel's name, colour, visibility, trigger condition and row height, whether auto-layout is on, and the decoders with their settings and visibility. If the remembered device is connected at launch (or, for an FX2 board, a board of the same model), it SHALL be selected; otherwise the first listed device SHALL be selected. The other settings SHALL be kept where they still apply to the selected device: the sample rate only if the device supports it (otherwise the device's default rate), channel settings only for channels the device has (other channels get default settings), and decoders only if every channel they read exists on the device. A remembered pre-trigger percentage or time outside its slider's range SHALL be replaced by its default. Opening a `.sr` file SHALL still take channel names from the file. If the saved settings are missing or unreadable, the app SHALL start with the default settings.
+The app SHALL remember the capture settings whenever they change and restore them the next time it launches. The remembered settings SHALL be the selected devices with their short names, sample rates and thresholds, duration, pre-trigger percentage, "Until stopped" pre-trigger time, each channel's name, colour, visibility, trigger condition and row height, whether auto-layout is on, and the decoders with their settings and visibility. If the remembered device is connected at launch (or, for an FX2 board, a board of the same model), it SHALL be selected; otherwise the first listed device SHALL be selected. The other settings SHALL be kept where they still apply to the selected device: the sample rate only if the device supports it (otherwise the device's default rate), channel settings only for channels the device has (other channels get default settings), and decoders only if every channel they read exists on the device. A remembered pre-trigger percentage or time outside its slider's range SHALL be replaced by its default. Opening a `.sr` file SHALL still take channel names from the file. If the saved settings are missing or unreadable, the app SHALL start with the default settings.
 
 #### Scenario: Restart with the same board
 - **WHEN** the user selects a board, sets 24 MHz, 1 s, 30% pre-trigger, renames D0 to "TX", hides D7, sets a rising trigger on D2, adds a UART decoder on D0 at 9600 baud, and restarts the app with the board still connected

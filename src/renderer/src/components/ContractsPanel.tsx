@@ -1,3 +1,4 @@
+import { ownChannel } from '../devices'
 import { useEffect, useMemo, useState } from 'react'
 import { AlertTriangle, Crosshair, Pencil, Play, Plus, ScanSearch, Trash2, X } from 'lucide-react'
 import {
@@ -15,7 +16,7 @@ import {
 } from '../actions'
 import { fmtRate, fmtTime } from '../format'
 import { resolveMarkerRange } from '../markers'
-import { useStore } from '../store'
+import { useStore, channelTitle, useDeviceTags } from '../store'
 import type {
   EdgeKind,
   HistogramBin,
@@ -113,6 +114,7 @@ function binTone(bin: HistogramBin, rule: TimingContractRule, quantumNs: number)
 }
 
 export function ContractsPanel() {
+  const tags = useDeviceTags()
   const contracts = useStore((s) => s.contracts)
   const decoders = useStore((s) => s.decoders)
   const status = useStore((s) => s.status)
@@ -215,7 +217,7 @@ export function ContractsPanel() {
       setFormError('Min ns cannot exceed Max ns.')
       return
     }
-    const chLabel = (idx: number) => byIndex.find((c) => c.index === idx)?.name ?? `D${idx}`
+    const chLabel = (idx: number) => byIndex.find((c) => c.index === idx)?.name ?? `D${ownChannel(idx)}`
     const payload = {
       name: draft.name.trim() || `${chLabel(draft.sourceCh)} ${EDGE_SYM[draft.sourceEdge]} → ${chLabel(draft.targetCh)} ${EDGE_SYM[draft.targetEdge]}`,
       sourceCh: draft.sourceCh,
@@ -238,7 +240,7 @@ export function ContractsPanel() {
     setEditingId(null)
   }
 
-  const chName = (idx: number) => byIndex.find((c) => c.index === idx)?.name ?? `D${idx}`
+  const chName = (idx: number) => byIndex.find((c) => c.index === idx)?.name ?? `D${ownChannel(idx)}`
   const origin = status.trigger ?? 0
   const rate = status.samplerate
 
@@ -246,10 +248,10 @@ export function ContractsPanel() {
     const has = byIndex.some((c) => c.index === currentValue)
     return (
       <>
-        {!has && <option value={currentValue}>D{currentValue} (out of range)</option>}
+        {!has && <option value={currentValue}>D{ownChannel(currentValue)} (out of range)</option>}
         {byIndex.map((c) => (
           <option key={c.index} value={c.index}>
-            D{c.index} · {c.name}
+            D{ownChannel(c.index)} · {channelTitle(c, tags)}
           </option>
         ))}
       </>
@@ -438,7 +440,7 @@ export function ContractsPanel() {
                 <option value="">None</option>
                 {byIndex.map((c) => (
                   <option key={c.index} value={c.index}>
-                    D{c.index} · {c.name}
+                    D{ownChannel(c.index)} · {channelTitle(c, tags)}
                   </option>
                 ))}
               </select>

@@ -1,9 +1,10 @@
 // The whole top bar stays inside the window at the smallest width the app allows.
+import { devicePicker } from './device-picker.mjs'
 import assert from 'node:assert'
 
 export default async ({ page, app, shot }) => {
   await page.waitForSelector('.capture-btn')
-  const device = page.locator('.field', { hasText: 'Device' }).locator('select')
+  const device = devicePicker(page)
   const devices = await device.locator('option').evaluateAll((os) => os.map((o) => o.value).filter((v) => !v.startsWith('__')))
   for (const id of devices) {
     await device.selectOption(id)

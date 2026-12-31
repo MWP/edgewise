@@ -7,6 +7,8 @@
 // Edgewise!" and "temp=23.5C", and frames the 1 ms–3 ms UART burst so the
 // screenshot confirms both 12.5px pill legibility and auto-scaled ms ruler ticks.
 
+import { devicePicker } from './device-picker.mjs'
+
 const expect = (ok, what) => {
   if (!ok) throw new Error(`FAIL: ${what}`)
   console.log(`ok ${what}`)
@@ -25,7 +27,7 @@ export default async ({ page, app, shot }) => {
   await page.waitForFunction(() => !document.querySelector('button[title="Scanning for devices…"]'), null, { timeout: 15_000 })
   await clickMenu(app, 'Capture', 'Reset Capture Settings')
 
-  const device = page.locator('.field', { hasText: 'Device' }).locator('select')
+  const device = devicePicker(page)
   const demo = await device.locator('option', { hasText: 'Demo' }).first().getAttribute('value')
   if ((await device.inputValue()) !== demo) await device.selectOption(demo)
   await page.locator('.field', { hasText: 'Duration' }).locator('select').selectOption({ value: '0.1' })

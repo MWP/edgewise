@@ -1,5 +1,6 @@
 // End-to-end Playwright UI check for #127 (Stacked protocol decoders / OUTPUT_PYTHON chaining).
 // Run via: node scripts/ui.mjs scripts/checks/stacked-decoders.mjs
+import { devicePicker } from './device-picker.mjs'
 import { resolve } from 'node:path'
 
 const assert = (ok, msg) => {
@@ -26,7 +27,7 @@ export default async ({ page, app, shot }) => {
   await page.waitForTimeout(250)
 
   // Capture a short demo trace (D0=UART, D1=I2C SCL, D2=I2C SDA, D3=SPI CLK, D4=MOSI, D5=MISO, D6=CS).
-  const device = page.locator('.field', { hasText: 'Device' }).locator('select')
+  const device = devicePicker(page)
   const demo = await device.locator('option', { hasText: 'Demo' }).first().getAttribute('value')
   if ((await device.inputValue()) !== demo) await device.selectOption(demo)
   await page.locator('.field', { hasText: 'Duration' }).locator('select').selectOption('0.01')

@@ -4,13 +4,15 @@
 // Checks the board is listed twice, natively and via sigrok-cli, then runs a
 // 100 ms capture at 1 MHz through the sigrok-cli entry.
 
+import { devicePicker } from './device-picker.mjs'
+
 const expect = (ok, what) => {
   if (!ok) throw new Error(what)
   console.log(`ok ${what}`)
 }
 
 export default async ({ page, shot }) => {
-  const device = page.locator('.field', { hasText: 'Device' }).locator('select')
+  const device = devicePicker(page)
   const rate = page.locator('.field', { hasText: 'Sample rate' }).locator('select')
   const duration = page.locator('.field', { hasText: 'Duration' }).locator('select')
   const viaSigrok = device.locator('option[value^="sigrok:fx2lafw"]')

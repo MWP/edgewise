@@ -1,3 +1,5 @@
+import { devicePicker } from '../device-picker.mjs'
+
 export function assert(cond, msg) {
   if (!cond) throw new Error(`FAIL: ${msg}`)
   console.log(`ok ${msg}`)
@@ -131,7 +133,7 @@ export async function clearAllDecoders(page) {
 }
 
 export async function selectDemoAndCapture(page, durationVal = '0.1') {
-  const device = page.locator('.field', { hasText: 'Device' }).locator('select')
+  const device = devicePicker(page)
   const demo = await device.locator('option', { hasText: 'Demo' }).first().getAttribute('value')
   assert(Boolean(demo), 'Demo device option exists')
   if ((await device.inputValue()) !== demo) {

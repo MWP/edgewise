@@ -3,8 +3,10 @@
 // Selects the demo device, sets a 1 s duration, then records a GIF of a
 // capture from Start to done. Checks the button goes busy and back to Start
 // and that samples arrived. Also a smoke check that the recorder works.
+import { devicePicker } from './device-picker.mjs'
+
 export default async ({ page, shot, rec }) => {
-  const device = page.locator('.field', { hasText: 'Device' }).locator('select')
+  const device = devicePicker(page)
   const demo = await device.locator('option', { hasText: 'Demo' }).first().getAttribute('value')
   if ((await device.inputValue()) !== demo) await device.selectOption(demo)
   await page.locator('.field', { hasText: 'Duration' }).locator('select').selectOption({ value: '1' })

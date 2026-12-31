@@ -8,6 +8,7 @@ use logic_core::engine;
 use logic_core::pipeline::{PipelineSpec, PipelineTraceReport};
 use logic_core::session::{EdgewiseSession, SegmentRuleMode};
 use logic_core::sim::{BusFormat, SimInspectResult};
+use logic_core::timeline::split_analog;
 use napi::bindgen_prelude::*;
 use napi::ScopedTask;
 use napi_derive::napi;
@@ -388,37 +389,29 @@ impl Engine {
         to_json(self.inner.status())
     }
 
-    /// Interleaved (first, toggleMask) per pixel (64-bit channel words).
+    /// Interleaved (first, toggleMask) per pixel (64-bit channel words), in the device's own samples.
     #[napi]
-    pub fn render(&self, start: f64, spp: f64, width: u32) -> BigUint64Array {
-        BigUint64Array::new(self.inner.snapshot().render(start, spp, width as usize))
+    pub fn render(&self, start: f64, spp: f64, width: u32, device: Option<u32>) -> BigUint64Array {
+        BigUint64Array::new(self.inner.device_snapshot(device.unwrap_or(0) as usize).render(start, spp, width as usize))
     }
 
     #[napi]
-    pub fn samples(&self, start: f64, count: u32) -> BigUint64Array {
-        BigUint64Array::new(self.inner.snapshot().samples(start.max(0.0) as u64, count as u64))
+    pub fn samples(&self, start: f64, count: u32, device: Option<u32>) -> BigUint64Array {
+        BigUint64Array::new(self.inner.device_snapshot(device.unwrap_or(0) as usize).samples(start.max(0.0) as u64, count as u64))
     }
 
-    /// Interleaved (min, max) voltage pairs per pixel for an analog channel.
+    /// Interleaved (min, max) voltage pairs per pixel for an analog channel, in its device's own samples.
     #[napi]
     pub fn analog_render(&self, channel: u32, start: f64, spp: f64, width: u32) -> Float32Array {
-        Float32Array::new(
-            self.inner
-                .snapshot()
-                .analog
-                .render(channel as usize, start, spp, width as usize),
-        )
+        let (device, ch) = split_analog(channel as usize);
+        Float32Array::new(self.inner.device_snapshot(device).analog.render(ch, start, spp, width as usize))
     }
 
     /// Raw f32 voltage samples for a zoomed-in analog channel view.
     #[napi]
     pub fn analog_samples(&self, channel: u32, start: f64, count: u32) -> Float32Array {
-        Float32Array::new(
-            self.inner
-                .snapshot()
-                .analog
-                .samples(channel as usize, start.max(0.0) as u64, count as u64),
-        )
+        let (device, ch) = split_analog(channel as usize);
+        Float32Array::new(self.inner.device_snapshot(device).analog.samples(ch, start.max(0.0) as u64, count as u64))
     }
 
     /// Exact analog voltage at `sample`, or null if out of range / non-finite.
@@ -427,52 +420,34 @@ impl Engine {
         if sample < 0.0 {
             return None;
         }
-        self.inner
-            .snapshot()
-            .analog
-            .value_at(channel as usize, sample as u64)
-            .map(|v| v as f64)
+        self.inner.analog_value_at(channel as usize, sample as u64).map(|v| v as f64)
     }
 
     /// Min/max voltage range of an analog channel over `[start, end)`.
     #[napi]
     pub fn analog_range(&self, channel: u32, start: f64, end: f64) -> Result<Value> {
-        let s = self.inner.snapshot();
-        let r = s
-            .analog
-            .range(channel as usize, start.max(0.0) as u64, end.max(0.0) as u64);
+        let r = self.inner.analog_range(channel as usize, start.max(0.0) as u64, end.max(0.0) as u64);
         Ok(r.map_or(Value::Null, |(min, max)| json!({ "min": min, "max": max })))
     }
 
     #[napi]
     pub fn measure(&self, channel: u32, sample: f64) -> Result<Value> {
-        if sample < 0.0 || channel >= logic_core::capture::MAX_CHANNELS as u32 {
-            return Ok(Value::Null);
-        }
-        to_json(self.inner.measure(channel as u8, sample as u64))
+        let Some(channel) = u8::try_from(channel).ok().filter(|_| sample >= 0.0) else { return Ok(Value::Null) };
+        to_json(self.inner.measure(channel, sample as u64))
     }
 
     /// Next (forward) or previous edge on a channel, as a sample index.
     #[napi]
     pub fn find_edge(&self, channel: u32, from: f64, forward: bool) -> Option<f64> {
-        if channel >= logic_core::capture::MAX_CHANNELS as u32 {
-            return None;
-        }
-        let s = self.inner.snapshot();
-        let m = 1u64 << channel;
-        let from = from.max(0.0) as u64;
-        let r = if forward { s.next_change(m, from) } else { s.prev_change(m, from.saturating_sub(1)) };
-        r.map(|v| v as f64)
+        let channel = u8::try_from(channel).ok()?;
+        self.inner.find_edge(channel, from.max(0.0) as u64, forward).map(|v| v as f64)
     }
 
     /// First and last transition of the burst at `sample` on a channel, or null.
     #[napi]
     pub fn burst_at(&self, channel: u32, sample: f64, max_gap: f64, tolerance: f64) -> Result<Value> {
-        if channel >= logic_core::capture::MAX_CHANNELS as u32 {
-            return Ok(Value::Null);
-        }
-        let s = self.inner.snapshot();
-        let r = s.burst_at(1u64 << channel, sample.max(0.0) as u64, max_gap.ceil() as u64, tolerance.ceil() as u64, 10_000);
+        let Ok(channel) = u8::try_from(channel) else { return Ok(Value::Null) };
+        let r = self.inner.burst_at(channel, sample.max(0.0) as u64, max_gap, tolerance);
         Ok(r.map_or(Value::Null, |(start, end)| json!({ "start": start, "end": end })))
     }
 
@@ -563,6 +538,22 @@ impl Engine {
     }
 
     #[napi]
+    pub fn set_device_name(&self, device: u32, name: String) {
+        self.inner.set_device_name(device as usize, &name);
+    }
+
+    /// Device whose samples an external decoder reads.
+    #[napi]
+    pub fn set_external_decoder_device(&self, id: u32, device: u32) {
+        self.inner.set_external_decoder_device(id, device as usize);
+    }
+
+    #[napi]
+    pub fn decoder_device(&self, id: u32) -> u32 {
+        self.inner.decoder_device(id) as u32
+    }
+
+    #[napi]
     pub fn set_external_annotations(&self, id: u32, rows: Value) -> Result<()> {
         let parsed: Vec<Vec<Annotation>> = from_json(rows)?;
         self.inner.set_external_annotations(id, parsed);
@@ -606,7 +597,7 @@ impl Engine {
     }
 
     #[napi]
-    pub fn extract_transitions(&self, channel_mask: BigInt, max_transitions: Option<u32>) -> PackedTransitions {
+    pub fn extract_transitions(&self, channel_mask: BigInt, max_transitions: Option<u32>, device: Option<u32>, on_axis: Option<bool>) -> PackedTransitions {
         let max_t = match max_transitions {
             Some(0) => usize::MAX,
             Some(n) => n as usize,
@@ -614,7 +605,7 @@ impl Engine {
         };
         let (sign, mask, _) = channel_mask.get_u64();
         let mask = if sign { 0 } else { mask };
-        let stream = self.inner.extract_transitions(mask, max_t);
+        let stream = self.inner.extract_transitions(mask, max_t, device.unwrap_or(0) as usize, on_axis.unwrap_or(false));
         let mut bytes = Vec::with_capacity(stream.transitions.len() * 16);
         for &(sample, val) in &stream.transitions {
             bytes.extend_from_slice(&sample.to_le_bytes());

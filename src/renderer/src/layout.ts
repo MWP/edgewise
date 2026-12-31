@@ -1,4 +1,5 @@
 import { decoderChannels } from './actions'
+import { analogDevice } from './devices'
 import type { DecoderPlacement } from './store'
 import { isStackedConfig, type AnalogChannel, type BusTrack, type Channel, type DecoderInst } from './types'
 
@@ -36,12 +37,13 @@ export interface LayoutOptions {
  */
 export function heightKey(r: Row): string | null {
   if (r.kind === 'channel') return channelTrackKey(r.ch.index)
-  if (r.kind === 'analog') return analogHeightKey(r.analog.name)
+  if (r.kind === 'analog') return analogHeightKey(r.analog)
   return null
 }
 
-export function analogHeightKey(name: string): string {
-  return `an:${name}`
+export function analogHeightKey({ name, index }: Pick<AnalogChannel, 'name' | 'index'>): string {
+  const device = analogDevice(index)
+  return device > 0 ? `an:${device}/${name}` : `an:${name}`
 }
 
 export function isHeightKey(key: string): boolean {

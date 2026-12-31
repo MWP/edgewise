@@ -13,6 +13,7 @@ import { execFileSync, spawnSync } from 'node:child_process'
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
+import { devicePicker } from './checks/device-picker.mjs'
 
 if (process.platform === 'linux' && !process.env.DISPLAY) {
   const r = spawnSync('xvfb-run', ['-a', '-s', '-screen 0 1600x1040x24', process.execPath, ...process.argv.slice(1)], { stdio: 'inherit' })
@@ -66,7 +67,7 @@ try {
   })
 
   // Select Demo device and capture a fresh mixed-signal trace (digital + analog).
-  const device = page.locator('.field', { hasText: 'Device' }).locator('select')
+  const device = devicePicker(page)
   const demoVal = await device.locator('option', { hasText: 'Demo' }).first().getAttribute('value')
   if ((await device.inputValue()) !== demoVal) await device.selectOption(demoVal)
 

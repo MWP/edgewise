@@ -13,6 +13,8 @@
 // 6. Switching to I2C decoder shows protocol-aware S..P transactions with
 //    synchronized fields including S, Write 0x50, Sr, Read 0x50, NACK, P.
 
+import { devicePicker } from './device-picker.mjs'
+
 const expect = (ok, what) => {
   if (!ok) throw new Error(`FAIL: ${what}`)
   console.log(`ok ${what}`)
@@ -24,7 +26,7 @@ export default async ({ page, shot }) => {
   await page.waitForSelector('.capture-btn')
   await page.waitForTimeout(300)
 
-  const device = page.locator('.field', { hasText: 'Device' }).locator('select')
+  const device = devicePicker(page)
   const demo = await device.locator('option', { hasText: 'Demo' }).first().getAttribute('value')
   if ((await device.inputValue()) !== demo) await device.selectOption(demo)
   await page.locator('.field', { hasText: 'Duration' }).locator('select').selectOption({ value: '0.1' })

@@ -136,3 +136,14 @@ The system SHALL support chaining higher-level protocol decoders onto the struct
 #### Scenario: Cascade parent option changes in topological order
 - **WHEN** a parent decoder feeds a multi-stage stack and the user modifies the parent's configuration or replaces the capture
 - **THEN** stale downstream runs are cancelled and the stack re-runs parent before child in topological order
+
+### Requirement: Decoders with several devices
+In a capture from several devices, a decoder SHALL read channels of one device only, and work on that device's samples at that device's rate; a stacked decoder uses its parent's device. Its results SHALL be placed on the common time axis when they are read, so that moving a device on the axis needs no new decoding. When the user picks a channel on another device, the decoder's other channels SHALL move to the same numbers on that device.
+
+#### Scenario: Decoder on the slower device
+- **WHEN** a UART decoder reads channel 0 of a device at 4 MHz recorded together with one at 20 MHz
+- **THEN** its bytes appear on the waveform at the edges of that channel
+
+#### Scenario: Changing the device of a decoder
+- **WHEN** an I²C decoder reads SCL on D1 and SDA on D2 of the first device and the user sets SCL to D1 of the second
+- **THEN** SDA becomes D2 of the second device

@@ -114,6 +114,37 @@ export interface AnalogChannel extends AnalogChannelMeta {
   visible: boolean
 }
 
+/** One of several devices recorded together. */
+export interface DeviceStatus {
+  name: string
+  state: AcqState
+  message: string
+  samples: number
+  samplerate: number
+  channels: number
+  /** True for the device whose clock the time axis follows. */
+  clock: boolean
+  /** Axis samples from the clock device's first sample to this device's first one. */
+  offset: number
+  ppm: number
+  /** Sample `n` is at axis position `start + n * step`. */
+  start: number
+  step: number
+  /** False while the offset only comes from when the samples arrived. */
+  aligned: boolean
+}
+
+export interface DeviceStart {
+  deviceId: string
+  name: string
+  samplerate: number
+  sampleLimit: number
+  trigger: { channel: number; condition: string }[]
+  pulseTrigger?: PulseTrigger | null
+  voltageThreshold?: number
+  ppm?: number
+}
+
 export interface Status {
   state: AcqState
   message: string
@@ -132,6 +163,10 @@ export interface Status {
   glitchFilter: number
   /** Synchronized analog channels attached to the active capture. */
   analogChannels?: AnalogChannelMeta[]
+  /** The devices of a capture from several, in the order they were chosen. */
+  devices?: DeviceStatus[]
+  /** Axis position of the clock device's first sample, when another device started earlier. */
+  lead?: number
 }
 
 export interface Annotation {

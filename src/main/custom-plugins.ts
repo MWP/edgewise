@@ -31,10 +31,20 @@ export const ANN_CLASS = {
 export type PluginAnnotationClass = keyof typeof ANN_CLASS
 
 export interface EnginePluginBridge {
-  status: () => { samplerate: number; samples: number; channels: number }
+  status: () => {
+    samplerate: number
+    samples: number
+    channels: number
+    devices?: { samplerate: number; samples: number; channels: number; start: number; step: number }[]
+  }
+  /** Which of several devices a decoder reads. */
+  decoderDevice?: (id: number) => number
+  setExternalDecoderDevice?: (id: number, device: number) => void
   extractTransitions: (
     channelMask: bigint,
-    maxTransitions?: number
+    maxTransitions?: number,
+    device?: number,
+    onAxis?: boolean
   ) => {
     captureId: number
     samplerate: number
@@ -277,13 +287,23 @@ export function runCustomDecoder(
 
     const st = engine.status()
     const channels = Array.isArray(req.channels) && req.channels.length > 0 ? req.channels : [0]
+    const stacked = typeof req.parentDecoderId === 'number'
+    const device = stacked
+      ? (engine.decoderDevice?.(req.parentDecoderId!) ?? 0)
+      : Math.floor(Math.max(0, channels[0]) / 64)
+    if (!stacked && channels.some((ch) => ch >= 0 && Math.floor(ch / 64) !== device)) {
+      throw new Error('All channels of a decoder must be on the same device')
+    }
+    // With several devices the decoder works on one of them, in its own channel and sample numbers.
+    const part = st.devices?.[device]
+    const ownSample = (pos: number) => (part ? Math.max(0, Math.round((pos - part.start) / part.step)) : pos)
     let mask = 0n
     for (const ch of channels) {
-      if (Number.isInteger(ch) && ch >= 0 && ch < 64) mask |= 1n << BigInt(ch)
+      if (Number.isInteger(ch) && ch >= 0) mask |= 1n << BigInt(ch % 64)
     }
 
     // Pre-fetch raw transitions & parent frames as plain JSON so the VM holds NO host closures.
-    const packed = engine.extractTransitions(mask, req.maxTransitions ?? 250_000)
+    const packed = engine.extractTransitions(mask, req.maxTransitions ?? 250_000, device)
     const preTransitions = {
       samplerate: packed.samplerate,
       totalSamples: packed.totalSamples,
@@ -294,8 +314,8 @@ export function runCustomDecoder(
     const preParentFrames =
       typeof req.parentDecoderId === 'number'
         ? engine.annotationPage(req.parentDecoderId, req.parentRow ?? 0, 0, 50_000).items.map((item) => ({
-            start: item.start,
-            end: item.end,
+            start: ownSample(item.start),
+            end: ownSample(item.end),
             row: item.row,
             class: item.class,
             cls: item.class,
@@ -304,10 +324,10 @@ export function runCustomDecoder(
         : []
 
     const inputJson = JSON.stringify({
-      samplerate: st.samplerate,
-      totalSamples: st.samples,
-      channels: st.channels,
-      selectedChannels: channels.slice(),
+      samplerate: (part ?? st).samplerate,
+      totalSamples: (part ?? st).samples,
+      channels: (part ?? st).channels,
+      selectedChannels: channels.map((ch) => (ch >= 0 ? ch % 64 : ch)),
       options: req.options ?? {},
       transitions: preTransitions,
       parentFrames: preParentFrames
@@ -393,6 +413,7 @@ export function runCustomDecoder(
     } else {
       engine.updateExternalDecoder(decoderId, meta.name, meta.rows)
     }
+    engine.setExternalDecoderDevice?.(decoderId, device)
     engine.setExternalAnnotations(decoderId, rowBuckets)
     engine.setExternalDecoderBusy(decoderId, false)
 
@@ -447,7 +468,7 @@ export function runUserScript(engine: EnginePluginBridge, req: ScriptRunRequest)
       )
     }))
 
-    const packed = engine.extractTransitions(0xffn, req.maxTransitions ?? 100_000)
+    const packed = engine.extractTransitions(0xffn, req.maxTransitions ?? 100_000, 0, true)
     const preTransitions = {
       samplerate: packed.samplerate,
       totalSamples: packed.totalSamples,

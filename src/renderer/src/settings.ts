@@ -1,4 +1,5 @@
 import { DECODER_DEFAULTS, decoderChannels, sameFx2Model } from './actions'
+import { DEVICE_CHANNELS, hasChannel, MAX_DEVICES, uniqueDeviceName, type MoreDevice } from './devices'
 import { clampRowHeight, isHeightKey } from './layout'
 import { DURATIONS, makeChannels, type DecoderPlacement, type State } from './store'
 import { isStackedConfig, type Channel, type DecoderConfig, type DeviceInfo, type PairedSerialDevice, type TriggerCondition } from './types'
@@ -21,6 +22,10 @@ export interface SavedDecoder {
 export interface Saved {
   version: 1
   deviceId: string | null
+  /** Optional short name of the first device, when set by the user. */
+  deviceName?: string
+  /** Optional devices recorded together with the first one (omitted when none). */
+  moreDevices?: MoreDevice[]
   samplerate: number
   duration: number
   pretrigger: number
@@ -83,15 +88,18 @@ export function clampThreshold(v: number, min: number, max: number, step = 0.1):
 
 export function toSaved(
   s: Pick<State, 'deviceId' | 'samplerate' | 'duration' | 'pretrigger' | 'pretriggerTime' | 'channels' | 'decoders'> &
-    Partial<Pick<State, 'decoderPlacement' | 'reverseChannels' | 'trackOrder' | 'voltageThreshold' | 'rowHeights' | 'autoLayout'>>
+    Partial<Pick<State, 'decoderPlacement' | 'reverseChannels' | 'trackOrder' | 'voltageThreshold' | 'rowHeights' | 'autoLayout' | 'deviceName' | 'moreDevices'>>
 ): Saved {
   // Store channels indexed by hardware index for backward compatibility with v1 settings.
-  const byIndex: (SavedChannel | null)[] = Array.from({ length: s.channels.length }, () => null)
+  const byIndex: (SavedChannel | null)[] = Array.from(
+    { length: s.channels.reduce((n, c) => Math.max(n, c.index + 1), 0) },
+    () => null
+  )
   for (const c of s.channels) {
     byIndex[c.index] = { name: c.name, color: c.color, visible: c.visible, trigger: c.trigger }
   }
   const order = s.channels.map((c) => c.index)
-  const isDefaultOrder = order.every((idx, pos) => idx === pos)
+  const isDefaultOrder = order.every((idx, pos) => pos === 0 || idx > order[pos - 1])
   const decIdToIdx = new Map<number, number>(s.decoders.map((d, idx) => [d.id, idx]))
   const savedTrackOrder: string[] = []
   for (const key of s.trackOrder ?? []) {
@@ -109,6 +117,8 @@ export function toSaved(
   return {
     version: 1,
     deviceId: s.deviceId,
+    ...(s.deviceName ? { deviceName: s.deviceName } : {}),
+    ...(s.moreDevices?.length ? { moreDevices: s.moreDevices } : {}),
     samplerate: s.samplerate,
     duration: s.duration,
     pretrigger: s.pretrigger,
@@ -203,6 +213,25 @@ function parseDecoder(v: unknown): SavedDecoder | null {
   }
 }
 
+function parseMoreDevices(v: unknown, first: unknown): MoreDevice[] {
+  if (!Array.isArray(v)) return []
+  const out: MoreDevice[] = []
+  for (const d of v) {
+    if (!isObj(d) || typeof d.id !== 'string' || typeof d.name !== 'string' || !d.name.trim()) continue
+    if (d.id === first || out.some((o) => o.id === d.id) || out.length + 1 >= MAX_DEVICES) continue
+    const num = (x: unknown, fallback: number) => (typeof x === 'number' && Number.isFinite(x) && x >= 0 ? x : fallback)
+    out.push({
+      id: d.id,
+      name: uniqueDeviceName(d.name, out.map((o) => o.name)),
+      label: typeof d.label === 'string' ? d.label : d.name,
+      channels: Math.min(DEVICE_CHANNELS, Math.floor(num(d.channels, 8))),
+      samplerate: num(d.samplerate, 0),
+      voltageThreshold: num(d.voltageThreshold, DEFAULT_VOLTAGE_THRESHOLD)
+    })
+  }
+  return out
+}
+
 /** Reads saved settings; `null` if missing, unreadable or from an unknown version. */
 export function parseSaved(text: string | null): Saved | null {
   if (!text) return null
@@ -215,6 +244,8 @@ export function parseSaved(text: string | null): Saved | null {
   if (!isObj(v) || v.version !== 1) return null
   const {
     deviceId,
+    deviceName,
+    moreDevices,
     samplerate,
     duration,
     pretrigger,
@@ -229,6 +260,7 @@ export function parseSaved(text: string | null): Saved | null {
     autoLayout,
     decoders
   } = v
+  const parsedMore = parseMoreDevices(moreDevices, deviceId)
   const parsedOrder =
     Array.isArray(channelOrder) && channelOrder.every((n) => typeof n === 'number' && Number.isInteger(n) && n >= 0)
       ? (channelOrder as number[])
@@ -251,6 +283,8 @@ export function parseSaved(text: string | null): Saved | null {
   return {
     version: 1,
     deviceId: typeof deviceId === 'string' ? deviceId : null,
+    ...(typeof deviceName === 'string' && deviceName.trim() ? { deviceName: deviceName.trim() } : {}),
+    ...(parsedMore.length > 0 ? { moreDevices: parsedMore } : {}),
     samplerate: typeof samplerate === 'number' ? samplerate : 0,
     duration: typeof duration === 'number' && DURATIONS.includes(duration) ? duration : DEFAULT_DURATION,
     pretrigger: typeof pretrigger === 'number' && pretrigger >= 0 && pretrigger <= 0.9 ? pretrigger : DEFAULT_PRETRIGGER,
@@ -378,16 +412,18 @@ export function savePairedSerialDevices(entries: PairedSerialDevice[]) {
   } catch {}
 }
 
-/** `n` default channels with the given per-index settings laid over them. */
-export function overlayChannels(n: number, over: (SavedChannel | null)[], order?: number[]): Channel[] {
-  const list = makeChannels(n).map((c, i) => (over[i] ? { ...c, ...over[i], index: i } : c))
+/** Default channels for one or several devices' channel counts, with the given per-index settings laid over them. */
+export function overlayChannels(n: number | number[], over: (SavedChannel | null)[], order?: number[]): Channel[] {
+  const list = makeChannels(n).map((c) => (over[c.index] ? { ...c, ...over[c.index], index: c.index } : c))
+  const byIndex = new Map(list.map((c) => [c.index, c]))
   if (!order?.length) return list
   const seen = new Set<number>()
   const ordered: Channel[] = []
   for (const idx of order) {
-    if (idx >= 0 && idx < n && !seen.has(idx)) {
+    const c = byIndex.get(idx)
+    if (c && !seen.has(idx)) {
       seen.add(idx)
-      ordered.push(list[idx])
+      ordered.push(c)
     }
   }
   for (const c of list) {
@@ -398,6 +434,8 @@ export function overlayChannels(n: number, over: (SavedChannel | null)[], order?
 
 export interface Fitted {
   deviceId: string
+  deviceName: string
+  moreDevices: MoreDevice[]
   samplerate: number
   voltageThreshold: number
   channels: Channel[]
@@ -407,12 +445,35 @@ export interface Fitted {
   decoders: SavedDecoder[]
 }
 
+/** Fits the settings of a further device to what it supports. */
+export function fitMoreDevice(m: MoreDevice, dev: DeviceInfo): MoreDevice {
+  const t = dev.voltageThreshold
+  return {
+    ...m,
+    id: dev.id,
+    label: dev.name,
+    channels: dev.channels,
+    samplerate: dev.samplerates.includes(m.samplerate) ? m.samplerate : dev.defaultSamplerate,
+    voltageThreshold: t ? clampThreshold(m.voltageThreshold, t.min, t.max, t.step) : m.voltageThreshold
+  }
+}
+
 /** Fits saved settings to the listed devices; `null` if no device is listed. */
 export function fitToDevice(saved: Saved, devices: DeviceInfo[]): Fitted | null {
   const { deviceId } = saved
   const dev =
     (deviceId && (devices.find((d) => d.id === deviceId) ?? devices.find((d) => sameFx2Model(d.id, deviceId)))) || devices[0]
   if (!dev) return null
+  // The others stay chosen even if they aren't connected right now.
+  const used = new Set([dev.id])
+  const moreDevices: MoreDevice[] = []
+  for (const m of saved.moreDevices ?? []) {
+    const now = devices.find((d) => d.id === m.id) ?? devices.find((d) => !used.has(d.id) && sameFx2Model(d.id, m.id))
+    if (used.has(now?.id ?? m.id)) continue
+    used.add(now?.id ?? m.id)
+    moreDevices.push(now ? fitMoreDevice(m, now) : m)
+  }
+  const counts = [dev.channels, ...moreDevices.map((m) => m.channels)]
   const oldToNewIdx = new Map<number, number>()
   const decoders: SavedDecoder[] = []
   // Admit root decoders whose channels fit, then iteratively admit stacked children whose parents were admitted.
@@ -429,7 +490,7 @@ export function fitToDevice(saved: Saved, devices: DeviceInfo[]): Fitted | null 
         progress = true
         return
       }
-      if (decoderChannels(d.config).every((ch) => ch < dev.channels)) {
+      if (decoderChannels(d.config).every((ch) => hasChannel(counts, ch))) {
         oldToNewIdx.set(oldIdx, decoders.length)
         decoders.push(d)
         progress = true
@@ -440,7 +501,7 @@ export function fitToDevice(saved: Saved, devices: DeviceInfo[]): Fitted | null 
   for (const key of saved.trackOrder ?? []) {
     if (key.startsWith('c:')) {
       const ch = Number(key.slice(2))
-      if (Number.isInteger(ch) && ch >= 0 && ch < dev.channels) trackOrder.push(key)
+      if (Number.isInteger(ch) && ch >= 0 && hasChannel(counts, ch)) trackOrder.push(key)
     } else if (key.startsWith('d:')) {
       const parts = key.split(':')
       const newIdx = oldToNewIdx.get(Number(parts[1]))
@@ -454,9 +515,11 @@ export function fitToDevice(saved: Saved, devices: DeviceInfo[]): Fitted | null 
     : baseThreshold
   return {
     deviceId: dev.id,
+    deviceName: dev.id === deviceId ? (saved.deviceName ?? '') : '',
+    moreDevices,
     samplerate: dev.samplerates.includes(saved.samplerate) ? saved.samplerate : dev.defaultSamplerate,
     voltageThreshold: fittedThreshold,
-    channels: overlayChannels(dev.channels, saved.channels, saved.channelOrder),
+    channels: overlayChannels(counts, saved.channels, saved.channelOrder),
     decoderPlacement: saved.decoderPlacement ?? 'below',
     reverseChannels: saved.reverseChannels ?? false,
     trackOrder,

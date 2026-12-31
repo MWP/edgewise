@@ -3,6 +3,7 @@
 // Rests the pointer on the demo device's analog and digital rows, zooms, pans and scrolls
 // without moving it, and compares the tooltip with the engine's value at that position.
 // The cursor position is read by dropping marker A, which goes to the cursor.
+import { devicePicker } from './device-picker.mjs'
 import { waitForAppReady } from './novel_features/helpers.mjs'
 
 const expect = (ok, what) => {
@@ -12,7 +13,7 @@ const expect = (ok, what) => {
 
 export default async ({ page, app, shot }) => {
   await waitForAppReady(page)
-  const device = page.locator('.field', { hasText: 'Device' }).locator('select')
+  const device = devicePicker(page)
   await device.selectOption(await device.locator('option', { hasText: 'Demo' }).first().getAttribute('value'))
   await page.locator('.capture-btn').click()
   await page.locator('.analog-label').first().waitFor({ timeout: 15_000 })

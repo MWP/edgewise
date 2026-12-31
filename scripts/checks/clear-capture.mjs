@@ -5,6 +5,8 @@
 // decoder and drops marker A. The confirmation box is stubbed with scripted answers.
 // Cancel keeps samples and marker; Clear shows the empty state, the status bar reads
 // Ready with no sample count, the decoder stays with no rows, and nothing starts.
+import { devicePicker } from './device-picker.mjs'
+
 const expect = (ok, what) => {
   if (!ok) throw new Error(what)
   console.log(`ok ${what}`)
@@ -32,7 +34,7 @@ export default async ({ page, app, shot, rec }) => {
   const state = () => app.evaluate(() => ({ boxes: globalThis.__clear.boxes, starts: globalThis.__clear.starts }))
   const answer = (a) => app.evaluate((_, a) => globalThis.__clear.answers.push(a), a)
 
-  const device = page.locator('.field', { hasText: 'Device' }).locator('select')
+  const device = devicePicker(page)
   const clear = page.locator('.icon-btn[title="Clear capture"]')
   const start = page.locator('.capture-btn')
   const bar = page.locator('.statusbar')

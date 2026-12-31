@@ -1,3 +1,4 @@
+import { analogDevice, channelDevice, ownChannel, ownView, type DevicePart } from './devices'
 import { fmtTick, fmtTime, fmtVolt, niceStep } from './format'
 import { RULER_H, type Row } from './layout'
 import { markerRulerTag, resolveMarkerRange } from './markers'
@@ -84,11 +85,15 @@ export interface Frame {
   view: View
   samplerate: number
   samples: number
+  /** Where each device's recording lies, for a capture from several. */
+  parts?: DevicePart[]
   trigger: number | null
   rows: Row[]
   scrollY: number
   /** Either per-pixel (first, mask) pairs, or raw samples when zoomed in. */
   wave: { kind: 'lod'; data: WaveData; start: number; spp: number } | { kind: 'raw'; data: WaveData; first: number } | null
+  /** The same for the other devices of a capture from several, in their own samples. */
+  moreWaves?: Map<number, Frame['wave']>
   annotations: Map<string, Annotation[]>
   markers: Marker[]
   markerRange?: [string, string] | null
@@ -219,7 +224,31 @@ export function drawFrame(ctx: CanvasRenderingContext2D, w: number, h: number, d
     }
   }
 
-  const waveView = f.wave ? toWaveView(f.wave.data) : null
+  // Traces are drawn in the samples of the device they come from.
+  const own = new Map<number, { frame: Frame; wave: WaveView | null }>()
+  const ownFrame = (device: number) => {
+    let o = own.get(device)
+    if (!o) {
+      const wave = (device === 0 ? f.wave : f.moreWaves?.get(device)) ?? null
+      const part = f.parts?.[device]
+      const frame = part ? { ...f, view: ownView(view, part), samples: part.samples, wave } : f
+      o = { frame, wave: wave && toWaveView(wave.data) }
+      own.set(device, o)
+    }
+    return o
+  }
+  /** Shades the part of the capture this device didn't record. */
+  const shadeUnrecorded = (device: number, r: Row) => {
+    const part = f.parts?.[device]
+    if (!part) return
+    ctx.fillStyle = theme.outsideCapture
+    const from = Math.max(x(0), 0)
+    const to = Math.min(endX, w)
+    const a = Math.min(x(part.start), to)
+    const b = Math.max(x(part.start + part.samples * part.step), from)
+    if (a > from) ctx.fillRect(from, r.y, a - from, r.h)
+    if (b < to) ctx.fillRect(b, r.y, to - b, r.h)
+  }
   const ghostView = f.ghostWave && f.ghostWave.length >= 2 ? toWaveView(f.ghostWave) : null
 
   for (let rowIdx = 0; rowIdx < f.rows.length; rowIdx++) {
@@ -228,7 +257,10 @@ export function drawFrame(ctx: CanvasRenderingContext2D, w: number, h: number, d
     if (r.kind === 'channel') {
       const traceColor = adaptTraceColor(r.ch.color, theme.mode)
       if (ghostView) drawGhostChannel(ctx, dpr, r.ch.index, traceColor, r.y, r.h, f, ghostView, theme)
-      if (waveView) drawChannel(ctx, dpr, r.ch.index, traceColor, r.y, r.h, f, waveView, theme)
+      const device = channelDevice(r.ch.index)
+      const { frame, wave } = ownFrame(device)
+      shadeUnrecorded(device, r)
+      if (wave) drawChannel(ctx, dpr, ownChannel(r.ch.index), traceColor, r.y, r.h, frame, wave, theme)
       const s4 = f.scalarStates?.get(r.ch.index)
       if (s4 && s4.length > 0) drawScalarFourState(ctx, w, r.y, r.h, s4, x, theme, rowIdx % 2 === 1)
     } else if (r.kind === 'bus') {
@@ -237,7 +269,9 @@ export function drawFrame(ctx: CanvasRenderingContext2D, w: number, h: number, d
     } else if (r.kind === 'analog') {
       const aw = f.analogWaves?.get(r.analog.index) ?? null
       const color = adaptTraceColor(r.analog.color, theme.mode)
-      drawAnalogTrack(ctx, w, dpr, r.y, r.h, r.analog.min, r.analog.max, f.analogRanges?.[r.analog.unit] ?? null, r.analog.unit, color, f, aw, theme)
+      const device = analogDevice(r.analog.index)
+      shadeUnrecorded(device, r)
+      drawAnalogTrack(ctx, w, dpr, r.y, r.h, r.analog.min, r.analog.max, f.analogRanges?.[r.analog.unit] ?? null, r.analog.unit, color, ownFrame(device).frame, aw, theme)
     } else {
       const hl = f.highlight?.decoder === r.dec.id && f.highlight.row === r.row ? f.highlight : null
       drawAnnotations(ctx, w, r.y, r.h, f.annotations.get(annKey(r.dec.id, r.row)) ?? [], r.dec.color, x, hl, theme)

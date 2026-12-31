@@ -354,3 +354,14 @@ The waveform view SHALL render analog channels as first-class tracks synchronize
 #### Scenario: Mixed-signal waveform display
 - **WHEN** a capture contains synchronized digital and analog channels
 - **THEN** analog tracks render below digital rows with voltage scale labels, live min/max waveform envelopes, and cursor hover voltage readouts
+
+### Requirement: Channels of several devices
+When a capture comes from several devices, all their channels SHALL be shown in one waveform on the common time axis, in any order the user chooses. Each label SHALL show the device's short name and the channel's own number on that device. Each trace SHALL be drawn from its device's own samples, including sample dots, and the time in which a device recorded nothing SHALL be shaded on its channels. Pulse measurements, voltage readouts, edge navigation, bursts, range statistics and the overview strip SHALL work on the channels of every device. If the start of the time axis moves, the view and markers SHALL stay on the same signals.
+
+#### Scenario: Two sample rates
+- **WHEN** a capture has one device at 20 MHz and one at 4 MHz and the user zooms in until samples of the slower one are 10 pixels apart
+- **THEN** the slower device's traces show a dot per sample, and the faster one's don't
+
+#### Scenario: Device that ended early
+- **WHEN** one device recorded 10 ms and the other 100 ms
+- **THEN** the first device's channels are shaded after its last sample

@@ -8,6 +8,8 @@
 // capture starts part-way into its first chunk. Checks the trigger position is
 // the full pre-trigger, the trigger condition holds at the trigger sample, and
 // the first kept samples are demo data. Ends with defaults saved.
+import { devicePicker } from './device-picker.mjs'
+
 const expect = (ok, what) => {
   if (!ok) throw new Error(what)
   console.log(`ok ${what}`)
@@ -20,7 +22,7 @@ const clickMenu = (app, label) =>
   }, label)
 
 export default async ({ page, app, shot, rec }) => {
-  const device = page.locator('.field', { hasText: 'Device' }).locator('select')
+  const device = devicePicker(page)
   const rate = page.locator('.field', { hasText: 'Sample rate' }).locator('select')
   const duration = page.locator('.field', { hasText: 'Duration' }).locator('select')
   const chip = page.locator('.field.trigger .chip')

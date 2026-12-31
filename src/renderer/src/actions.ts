@@ -1,5 +1,19 @@
 import { bridge, engine } from './api'
 import { fmtCount, fmtRate, fmtTime } from './format'
+import {
+  channelDevice,
+  DEVICE_CHANNELS,
+  hasChannel,
+  MAX_DEVICES,
+  moveChannel,
+  moveRowKey,
+  ownChannel,
+  recordedCounts,
+  shortDeviceName,
+  slotMap,
+  uniqueDeviceName,
+  type MoreDevice
+} from './devices'
 import { analogHeightKey, channelTrackKey, clampRowHeight, heightKey, layoutRows, rowTrackKey, RULER_H, type Row } from './layout'
 import { colorForBadge, getPrimaryMarkerSample, nextMarkerBadge, resolveMarkerRange } from './markers'
 import { getDecoderSegmentRule } from './packets'
@@ -16,6 +30,7 @@ import {
   clampThreshold,
   fitToDevice,
   loadPairedSerialDevices,
+  fitMoreDevice,
   overlayChannels,
   pairedSerialKey,
   samePairedSerial,
@@ -28,6 +43,7 @@ import {
   DECODER_COLORS,
   DURATIONS,
   get,
+  firstDeviceName,
   makeChannels,
   PALETTE,
   set,
@@ -76,7 +92,9 @@ import {
   type TimingContractResult,
   type TimingContractRule,
   type TimingViolation,
-  type TriggerCondition
+  type TriggerCondition,
+  type Channel,
+  type DeviceStart
 } from './types'
 import { clampViewTo, frameExactRange, frameRange, pagePan, viewPath, type ViewRange } from './view'
 
@@ -148,11 +166,15 @@ export async function refreshDevices({ rescan = false } = {}) {
   const fitted = pendingRestore && fitToDevice(pendingRestore, list)
   pendingRestore = null
   if (fitted) {
-    const { deviceId, samplerate, voltageThreshold, channels, decoderPlacement, reverseChannels, trackOrder } = fitted
+    const { deviceId, deviceName, moreDevices, samplerate, voltageThreshold, channels, decoderPlacement, reverseChannels, trackOrder } =
+      fitted
     set({
       devices: list,
       deviceConnected: true,
       deviceId,
+      deviceName,
+      moreDevices,
+      channelDevices: [deviceId, ...moreDevices.map((m) => m.id)],
       samplerate,
       voltageThreshold,
       channels,
@@ -163,6 +185,7 @@ export async function refreshDevices({ rescan = false } = {}) {
     return
   }
   const { deviceId, devices: prevDevices } = get()
+  if (get().moreDevices.length > 0) set({ moreDevices: findMoreDevices(list) })
   if (deviceId === null) {
     set({ devices: list, deviceConnected: true })
     if (list.length) selectDevice(list[0].id)
@@ -173,8 +196,9 @@ export async function refreshDevices({ rescan = false } = {}) {
     return
   }
   const remembered = prevDevices.find((d) => d.id === deviceId)
+  const others = get().moreDevices.map((m) => m.id)
   const reappeared =
-    list.find((d) => sameFx2Model(d.id, deviceId)) ??
+    list.find((d) => sameFx2Model(d.id, deviceId) && !others.includes(d.id)) ??
     (remembered?.vid != null && remembered.pid != null && remembered.serialNumber
       ? list.find(
           (d) =>
@@ -186,13 +210,155 @@ export async function refreshDevices({ rescan = false } = {}) {
       : undefined)
   if (reappeared) {
     set({ devices: list })
-    selectDevice(reappeared.id)
+    selectDevice(reappeared.id, true)
     return
   }
   set({ devices: remembered ? [...list, remembered] : list, deviceConnected: false })
 }
 
-export function selectDevice(id: string) {
+/** Matches the further devices to the list again; a replugged one can have a new id. */
+function findMoreDevices(list: DeviceInfo[]): MoreDevice[] {
+  const { moreDevices, deviceId } = get()
+  const used = new Set([deviceId, ...moreDevices.map((m) => m.id)])
+  return moreDevices.map((m) => {
+    const now = list.find((d) => d.id === m.id) ?? list.find((d) => !used.has(d.id) && sameFx2Model(d.id, m.id))
+    if (!now || now.id === m.id) return m
+    used.add(now.id)
+    set({ channelDevices: get().channelDevices.map((id) => (id === m.id ? now.id : id)) })
+    return fitMoreDevice(m, now)
+  })
+}
+
+export interface ChosenDevice {
+  id: string
+  name: string
+  samplerate: number
+  voltageThreshold: number
+  /** Missing while it isn't connected. */
+  device: DeviceInfo | undefined
+}
+
+/** The devices to record from, in the order they were chosen. */
+export function chosenDevices(): ChosenDevice[] {
+  const s = get()
+  if (s.deviceId === null) return []
+  const { samplerate, voltageThreshold } = s
+  return [{ id: s.deviceId, name: firstDeviceName(s), samplerate, voltageThreshold }, ...s.moreDevices].map((c) => ({
+    id: c.id,
+    name: c.name,
+    samplerate: c.samplerate,
+    voltageThreshold: c.voltageThreshold,
+    device: s.devices.find((d) => d.id === c.id && (c.id !== s.deviceId || s.deviceConnected))
+  }))
+}
+
+/** Adds a device to those recorded together, or takes it out. The last one can't be taken out. */
+export function toggleDevice(id: string) {
+  const { deviceId, moreDevices, devices } = get()
+  if (deviceId === null) return selectDevice(id)
+  if (id === deviceId) {
+    const [next, ...rest] = moreDevices
+    if (!next) return
+    set({
+      deviceId: next.id,
+      deviceConnected: devices.some((d) => d.id === next.id),
+      deviceName: next.name,
+      samplerate: next.samplerate,
+      voltageThreshold: next.voltageThreshold,
+      moreDevices: rest
+    })
+  } else if (moreDevices.some((m) => m.id === id)) {
+    set({ moreDevices: moreDevices.filter((m) => m.id !== id) })
+  } else {
+    const dev = devices.find((d) => d.id === id)
+    if (!dev || moreDevices.length + 1 >= MAX_DEVICES) return
+    const taken = chosenDevices().map((c) => c.name)
+    const settings = { id, name: shortDeviceName(dev.name, taken), label: dev.name, channels: dev.channels, samplerate: 0 }
+    const voltageThreshold = dev.voltageThreshold?.default ?? get().voltageThreshold
+    set({ moreDevices: [...moreDevices, fitMoreDevice({ ...settings, voltageThreshold }, dev)] })
+  }
+  set({ overrunRetry: null })
+  if (get().status.samples === 0) listChosenChannels()
+}
+
+/** Sets the rate or logic threshold of one of the chosen devices. */
+export function setDeviceOption(slot: number, patch: { samplerate?: number; voltageThreshold?: number }) {
+  if (slot === 0) set(patch)
+  else set({ moreDevices: get().moreDevices.map((m, i) => (i + 1 === slot ? { ...m, ...patch } : m)) })
+}
+
+export function renameDevice(slot: number, name: string) {
+  const chosen = chosenDevices()
+  const next = uniqueDeviceName(name.trim() || shortDeviceName(chosen[slot].device?.name ?? chosen[slot].name), chosen.filter((_, i) => i !== slot).map((c) => c.name))
+  if (slot === 0) set({ deviceName: next })
+  else set({ moreDevices: get().moreDevices.map((m, i) => (i + 1 === slot ? { ...m, name: next } : m)) })
+  // A capture from these devices takes the new name as well.
+  const { status, channelDevices } = get()
+  if (status.devices?.[slot] && channelDevices[slot] === chosen[slot].id) void engine.setDeviceName(slot, next).then(pollStatus)
+}
+
+/**
+ * Makes the channel list the one of the chosen devices. Settings, decoders and row positions stay
+ * with their device; those of a device no longer chosen are dropped.
+ */
+function listChosenChannels() {
+  const { channelDevices: from, channels, decoders, trackOrder, rowHeights, pulseTrigger, moreDevices, devices, deviceId } = get()
+  const to = chosenDevices().map((c) => c.id)
+  if (to.length <= 1 && from.length <= 1 && channels.every((c) => channelDevice(c.index) === 0)) {
+    set({ channelDevices: to })
+    return
+  }
+  const map = slotMap(from, to)
+  const counts = [
+    devices.find((d) => d.id === deviceId)?.channels ?? channels.filter((c) => channelDevice(c.index) === 0).length,
+    ...moreDevices.map((m) => m.channels)
+  ]
+  const move = (ch: number) => {
+    const next = moveChannel(ch, map)
+    return next !== null && hasChannel(counts, next) ? next : null
+  }
+  const kept: (Channel | null)[] = []
+  const order: number[] = []
+  for (const c of channels) {
+    const index = move(c.index)
+    if (index === null) continue
+    kept[index] = { ...c, index }
+    order.push(index)
+  }
+  const moveKeys = (keys: string[]) => keys.map((k) => moveRowKey(k, map)).filter((k): k is string => k !== null)
+  const pulseChannel = pulseTrigger && move(pulseTrigger.channel)
+  set({
+    channelDevices: to,
+    channels: overlayChannels(counts, kept, order),
+    trackOrder: moveKeys(trackOrder),
+    rowHeights: Object.fromEntries(
+      Object.entries(rowHeights)
+        .map(([k, h]) => [moveRowKey(k, map), h] as const)
+        .filter((e): e is [string, number] => e[0] !== null)
+    ),
+    pulseTrigger: pulseTrigger && pulseChannel !== null ? { ...pulseTrigger, channel: pulseChannel } : null
+  })
+  for (const d of decoders) {
+    if (isStackedConfig(d.config)) continue
+    const config = mapDecoderChannels(d.config, move)
+    if (config === null) {
+      removeDecoder(d.id)
+      continue
+    }
+    const before = decoderChannels(d.config)
+    if (decoderChannels(config).every((ch, i) => ch === before[i])) continue
+    set({ decoders: get().decoders.map((x) => (x.id === d.id ? { ...x, config } : x)) })
+    if (isSigrokConfig(config)) void bridge.sigrokUpdateDecoder?.(d.id, config)
+    else void engine.updateDecoder(d.id, config)
+  }
+}
+
+/** Records from this device; from only this one unless `keepOthers`. */
+export function selectDevice(id: string, keepOthers = false) {
+  const other = get().moreDevices.find((m) => m.id === id)
+  const several = get().moreDevices.length > 0 || get().channelDevices.length > 1
+  if (other) set({ samplerate: other.samplerate, voltageThreshold: other.voltageThreshold })
+  if (!keepOthers) set({ moreDevices: [] })
   const { devices, deviceId: prevId, deviceConnected } = get()
   const dev = devices.find((d) => d.id === id)
   if (!dev) return
@@ -216,12 +382,19 @@ export function selectDevice(id: string) {
     : {}
   set({
     deviceId: id,
+    ...(prevId !== id && !keepOthers ? { deviceName: other?.name ?? '' } : {}),
     samplerate: rate,
     deviceConnected: true,
     devices: nextDevices,
     ...thresholdPatch,
     ...clearPrompt
   })
+  if (several) {
+    if (keepOthers) set({ channelDevices: get().channelDevices.map((d) => (d === prevId ? id : d)) })
+    else if (get().status.samples === 0) listChosenChannels()
+    return
+  }
+  set({ channelDevices: [id] })
   if (get().channels.length !== dev.channels) set({ channels: makeChannels(dev.channels) })
 }
 
@@ -247,6 +420,8 @@ export function resetSettings() {
     useStore.getInitialState()
   set({
     decoders: [],
+    deviceName: '',
+    moreDevices: [],
     decoderPlacement: 'below',
     reverseChannels: false,
     trackOrder: [],
@@ -266,7 +441,8 @@ export function resetSettings() {
     overrunRetry: null
   })
   if (devices.length) selectDevice(devices[0].id)
-  set({ channels: makeChannels(get().channels.length) })
+  const several = get().status.samples > 0 && get().status.devices?.length
+  set({ channels: makeChannels(several ? recordedCounts(get().status) : get().channels.length) })
 }
 
 export function isBusy(s: Status) {
@@ -317,7 +493,9 @@ export function dismissOverrunRetry() {
 export async function retryAtLowerRate() {
   const retry = get().overrunRetry
   if (!retry) return
-  set({ samplerate: retry.nextSamplerate, overrunRetry: null })
+  const slot = Math.max(0, chosenDevices().findIndex((c) => c.id === retry.deviceId))
+  setDeviceOption(slot, { samplerate: retry.nextSamplerate })
+  set({ overrunRetry: null })
   await startCapture()
 }
 
@@ -336,6 +514,8 @@ export async function installUsbDriver(
   const dev = device ?? get().devices.find((d) => d.id === get().deviceId)
   if (!dev) return false
 
+  const slot = Math.max(0, chosenDevices().findIndex((c) => c.id === dev.id))
+
   set({ installingDriver: true })
   try {
     const res = await bridge.installUsbDriver(dev.id, dev.name, opts.confirm ?? false)
@@ -349,9 +529,8 @@ export async function installUsbDriver(
     const delayMs = opts.rescanDelayMs ?? 350
     for (let i = 0; i < attempts; i++) {
       await refreshDevices()
-      const curId = get().deviceId
-      const updated = get().devices.find((d) => d.id === curId)
-      if (get().deviceConnected && updated && !updated.needsWinusbDriver) break
+      const updated = chosenDevices()[slot]?.device
+      if (updated && !updated.needsWinusbDriver) break
       if (i + 1 < attempts && delayMs > 0) await sleep(delayMs)
     }
 
@@ -383,6 +562,8 @@ export async function installLinuxUsbAccess(
   const dev = device ?? get().devices.find((d) => d.id === get().deviceId)
   if (!dev) return false
 
+  const slot = Math.max(0, chosenDevices().findIndex((c) => c.id === dev.id))
+
   set({ installingUdev: true })
   try {
     const res = await bridge.installLinuxUdevRules(dev.name, opts.confirm ?? false)
@@ -397,7 +578,7 @@ export async function installLinuxUsbAccess(
     const delayMs = opts.rescanDelayMs ?? 300
     for (let i = 0; i < attempts; i++) {
       await refreshDevices()
-      if (get().deviceConnected && get().devices.some((d) => d.id === get().deviceId)) break
+      if (chosenDevices()[slot]?.device) break
       if (i + 1 < attempts && delayMs > 0) await sleep(delayMs)
     }
 
@@ -627,42 +808,32 @@ export async function forgetPairedSerialDevice(target: {
 }
 
 export async function startCapture() {
-  const {
-    deviceId,
-    deviceConnected,
-    duration,
-    channels,
-    pretrigger,
-    pretriggerTime,
-    pulseTrigger,
-    driverPromptDeviceId,
-    linuxUdevPromptDeviceId,
-    linuxUdevFallbackCmd
-  } = get()
-  if (!deviceId) return toast('No device selected')
-  if (!deviceConnected) return toast("Device isn't connected")
-  let activeId = deviceId
-  let dev = get().devices.find((d) => d.id === activeId)
-  if (dev && (dev.needsWinusbDriver || driverPromptDeviceId === dev.id)) {
-    if (!(await installUsbDriver(dev, { confirm: true }))) return
-    activeId = get().deviceId ?? activeId
-    dev = get().devices.find((d) => d.id === activeId)
-    if (!get().deviceConnected || !dev || dev.needsWinusbDriver) return
+  const { duration, pretrigger, pretriggerTime } = get()
+  if (!get().deviceId) return toast('No device selected')
+  const count = chosenDevices().length
+  const missing = chosenDevices().find((c) => !c.device)
+  if (missing) return toast(count > 1 ? `${missing.name} isn't connected` : "Device isn't connected")
+  for (let slot = 0; slot < count; slot++) {
+    if (!(await prepareDevice(slot))) return
   }
-  if (dev && linuxUdevPromptDeviceId === dev.id && !linuxUdevFallbackCmd) {
-    if (!(await installLinuxUsbAccess(dev, { confirm: true }))) return
-    activeId = get().deviceId ?? activeId
-    dev = get().devices.find((d) => d.id === activeId)
-    if (!get().deviceConnected || !dev) return
-  }
-  if (dev?.missingFirmware) {
-    if (!(await bridge.chooseFirmware(dev.missingFirmware))) return
-    await refreshDevices()
-    activeId = get().deviceId ?? activeId
-  }
-  const samplerate = get().samplerate
-  const trigger = channels.filter((c) => c.trigger).map((c) => ({ channel: c.index, condition: c.trigger! }))
-  const sampleLimit = effectiveSampleLimit(duration, samplerate, dev?.maxSamples)
+  // Another selection may have been made while a prompt was open.
+  const chosen = chosenDevices()
+  if (chosen.length !== count || chosen.some((c) => !c.device)) return
+  listChosenChannels()
+  const { channels, pulseTrigger } = get()
+  const starts: DeviceStart[] = chosen.map((c, slot) => ({
+    deviceId: c.id,
+    name: c.name,
+    samplerate: c.samplerate,
+    sampleLimit: effectiveSampleLimit(duration, c.samplerate, c.device!.maxSamples),
+    trigger: channels
+      .filter((ch) => ch.trigger && channelDevice(ch.index) === slot)
+      .map((ch) => ({ channel: ownChannel(ch.index), condition: ch.trigger! })),
+    ...(pulseTrigger && channelDevice(pulseTrigger.channel) === slot
+      ? { pulseTrigger: { ...pulseTrigger, channel: ownChannel(pulseTrigger.channel) } }
+      : {}),
+    ...(c.device!.voltageThreshold ? { voltageThreshold: c.voltageThreshold } : {})
+  }))
   try {
     set({
       follow: true,
@@ -678,24 +849,38 @@ export async function startCapture() {
       contracts: resetContractEvaluationState(get().contracts),
       pipeline: resetPipelineReportState(get().pipeline)
     })
-    await engine.start({
-      deviceId: activeId,
-      samplerate,
-      sampleLimit,
-      trigger,
-      ...(pulseTrigger ? { pulseTrigger } : {}),
-      pretrigger,
-      pretriggerTime,
-      ...(dev?.voltageThreshold ? { voltageThreshold: get().voltageThreshold } : {})
-    })
+    const { name: _name, ...first } = starts[0]
+    await engine.start({ ...first, pretrigger, pretriggerTime, ...(count > 1 ? { devices: starts } : {}) })
     await pollStatus()
   } catch (e) {
     const msg = String((e as Error).message ?? e)
-    if (bridge.platform === 'linux' && dev && !dev.id.startsWith('demo') && isLinuxUsbPermissionError(msg)) {
+    const dev = chosen[0].device!
+    if (bridge.platform === 'linux' && count === 1 && !dev.id.startsWith('demo') && isLinuxUsbPermissionError(msg)) {
       set({ linuxUdevPromptDeviceId: dev.id })
     }
     toast(msg)
   }
+}
+
+/** Installs what a device still needs before it can record; false if that didn't work out. */
+async function prepareDevice(slot: number): Promise<boolean> {
+  const { driverPromptDeviceId, linuxUdevPromptDeviceId, linuxUdevFallbackCmd } = get()
+  let dev = chosenDevices()[slot]?.device
+  if (dev && (dev.needsWinusbDriver || driverPromptDeviceId === dev.id)) {
+    if (!(await installUsbDriver(dev, { confirm: true }))) return false
+    dev = chosenDevices()[slot]?.device
+    if (!dev || dev.needsWinusbDriver) return false
+  }
+  if (dev && linuxUdevPromptDeviceId === dev.id && !linuxUdevFallbackCmd) {
+    if (!(await installLinuxUsbAccess(dev, { confirm: true }))) return false
+    dev = chosenDevices()[slot]?.device
+    if (!dev) return false
+  }
+  if (dev?.missingFirmware) {
+    if (!(await bridge.chooseFirmware(dev.missingFirmware))) return false
+    await refreshDevices()
+  }
+  return true
 }
 
 export async function stopCapture() {
@@ -729,6 +914,7 @@ export async function clearCapture() {
     pipeline: resetPipelineReportState(get().pipeline)
   })
   await pollStatus()
+  if (get().status.samples === 0) listChosenChannels()
 }
 
 export async function setGlitchFilter(minSamples: number) {
@@ -757,19 +943,53 @@ let lastState = ''
 let lastKeptCaptureId = -1
 let loadingFile = false
 
+/** Offers what helps against the error a device stopped with: a driver, USB access or a lower rate. */
+function noteDeviceError(deviceId: string | null, message: string, samplerate: number) {
+  const chosen = chosenDevices().find((c) => c.id === deviceId)
+  const dev = get().devices.find((d) => d.id === deviceId)
+  if (isMissingWinusbError(message)) set({ driverPromptDeviceId: deviceId })
+  if (bridge.platform === 'linux' && dev && !dev.id.startsWith('demo') && isLinuxUsbPermissionError(message)) {
+    set({ linuxUdevPromptDeviceId: dev.id })
+  }
+  const failedRate = samplerate > 0 ? samplerate : (chosen?.samplerate ?? 0)
+  const nextRate = isFx2Device(dev) && isStoppedSendingError(message) ? nextLowerSamplerate(dev!.samplerates, failedRate) : null
+  const several = get().moreDevices.length > 0
+  if (nextRate !== null && dev) {
+    set({ overrunRetry: { deviceId: dev.id, message: several ? `${chosen?.name}: ${message}` : message, nextSamplerate: nextRate } })
+  } else if (!several) {
+    set({ overrunRetry: null })
+  }
+}
+
+/** Keeps the view and markers on the signals when the start of the time axis moves. */
+function shiftPositions(delta: number) {
+  const { view, markers, contracts } = get()
+  set({
+    view: { ...view, start: view.start + delta },
+    markers: markers.map((m) => ({ ...m, sample: m.sample + delta })),
+    contracts: { ...contracts, bracket: null }
+  })
+}
+
 /** Poll engine status; re-run decoders when the capture changes. */
 export async function pollStatus() {
   const s = await engine.status()
   const prev = get().status
-  const changed = (Object.keys(s) as (keyof Status)[]).some((k) => s[k] !== prev[k])
+  const changed = (Object.keys(s) as (keyof Status)[]).some((k) =>
+    k === 'devices' ? JSON.stringify(s.devices) !== JSON.stringify(prev.devices) : s[k] !== prev[k]
+  )
   if (changed) set({ status: s })
+  const leadMoved = (s.lead ?? 0) - (prev.lead ?? 0)
+  if (leadMoved !== 0 && s.captureId === prev.captureId) shiftPositions(leadMoved)
   // Follow the channel count of an actual capture, keeping the current channel settings
   // by index. Before anything is captured the channel list belongs to the device.
-  if (!loadingFile && s.samples > 0 && s.channels !== get().channels.length) {
-    const cur = get().channels
-    const byIdx = Array.from({ length: cur.length }, () => null as any)
-    for (const c of cur) byIdx[c.index] = c
-    set({ channels: overlayChannels(s.channels, byIdx) })
+  const counts = recordedCounts(s)
+  const listed = get().channels
+  const fits = listed.length === counts.reduce((a, b) => a + b, 0) && (counts.length === 1 || listed.every((c) => hasChannel(counts, c.index)))
+  if (!loadingFile && s.samples > 0 && !fits) {
+    const byIdx: (Channel | null)[] = []
+    for (const c of listed) byIdx[c.index] = c
+    set({ channels: overlayChannels(counts, byIdx) })
   }
   const nextAnalog = s.analogChannels ?? []
   const curAnalog = get().analogChannels
@@ -809,21 +1029,14 @@ export async function pollStatus() {
       set({ linuxUdevPromptDeviceId: null, linuxUdevFallbackCmd: null })
     }
   }
-  if (finished && s.state === 'error' && s.message) {
-    const dev = get().devices.find((d) => d.id === get().deviceId)
-    if (isMissingWinusbError(s.message)) {
-      set({ driverPromptDeviceId: get().deviceId })
+  if (finished) {
+    if (s.devices?.length) {
+      const ids = get().channelDevices
+      s.devices.forEach((d, i) => d.state === 'error' && noteDeviceError(ids[i], d.message, d.samplerate))
+    } else if (s.state === 'error' && s.message) {
+      noteDeviceError(get().deviceId, s.message, s.samplerate)
     }
-    if (bridge.platform === 'linux' && dev && !dev.id.startsWith('demo') && isLinuxUsbPermissionError(s.message)) {
-      set({ linuxUdevPromptDeviceId: dev.id })
-    }
-    const failedRate = s.samplerate > 0 ? s.samplerate : get().samplerate
-    const nextRate =
-      isFx2Device(dev) && isStoppedSendingError(s.message) ? nextLowerSamplerate(dev!.samplerates, failedRate) : null
-    set({
-      overrunRetry: nextRate !== null && dev ? { deviceId: dev.id, message: s.message, nextSamplerate: nextRate } : null
-    })
-    toast(s.message)
+    if (s.state === 'error' && s.message) toast(s.message)
   }
   if (s.pretriggerKept !== null && s.captureId !== lastKeptCaptureId) {
     lastKeptCaptureId = s.captureId
@@ -1045,7 +1258,7 @@ export function matchRowHeights(key: string, sameTypeOnly: boolean) {
   const { channels, analogChannels } = get()
   const keys = [
     ...(sameTypeOnly && row.kind !== 'channel' ? [] : channels.map((c) => channelTrackKey(c.index))),
-    ...(sameTypeOnly && row.kind !== 'analog' ? [] : analogChannels.map((a) => analogHeightKey(a.name)))
+    ...(sameTypeOnly && row.kind !== 'analog' ? [] : analogChannels.map((a) => analogHeightKey(a)))
   ]
   set({
     rowHeights: { ...heightsNow(), ...Object.fromEntries(keys.map((k) => [k, clampRowHeight(k, row.h)])) },
@@ -1102,7 +1315,7 @@ export function reorderTrack(fromKey: string, toKey: string) {
 /** Ordered channel names by hardware channel index (0..n-1) for engine calls. */
 export function hardwareChannelNames(): string[] {
   const chs = get().channels
-  const out = Array.from({ length: chs.length }, (_, i) => `D${i}`)
+  const out = Array.from({ length: chs.reduce((n, c) => Math.max(n, c.index + 1), 0) }, (_, i) => `D${ownChannel(i)}`)
   for (const c of chs) {
     if (c.index >= 0 && c.index < out.length) out[c.index] = c.name
   }
@@ -1389,7 +1602,7 @@ export async function runSigrokDecode(id: number) {
 }
 
 function defaultSigrokChannels(info: SigrokDecoderInfo): Record<string, number | null> {
-  const chs = [...get().channels].sort((a, b) => a.index - b.index)
+  const chs = get().channels.filter((c) => channelDevice(c.index) === 0).sort((a, b) => a.index - b.index)
   const used = new Set<number>()
   const out: Record<string, number | null> = {}
 
@@ -1570,7 +1783,7 @@ export async function addDecoder(kindOrConfig: NativeDecoderKind | NativeDecoder
   const config: NativeDecoderConfig =
     typeof kindOrConfig === 'string' ? { ...DECODER_DEFAULTS[kindOrConfig] } : { ...kindOrConfig }
   // Clamp default channel references to available channel count.
-  const maxCh = Math.max(0, get().channels.length - 1)
+  const maxCh = Math.max(0, get().channels.filter((c) => channelDevice(c.index) === 0).length - 1)
   if (config.kind === 'pwm' && typeof config.channel === 'number' && config.channel > maxCh) config.channel = maxCh
   if (config.kind === 'timing') {
     if (typeof config.data === 'number' && config.data > maxCh) config.data = maxCh
@@ -1751,16 +1964,58 @@ async function restoreDecoders(saved: SavedDecoder[], savedTrackOrder: string[] 
   void runDecoderCascade(decoders.map((d) => d.id))
 }
 
+/** A copy of the configuration with its channels changed; `null` if `move` has no place for one. */
+export function mapDecoderChannels<T extends DecoderConfig>(cfg: T, move: (ch: number) => number | null): T | null {
+  let lost = false
+  const moved = (v: unknown): unknown => {
+    if (Array.isArray(v)) return v.map(moved)
+    if (typeof v !== 'number') return v
+    const next = move(v)
+    if (next === null) lost = true
+    return next
+  }
+  const out: Record<string, unknown> = { ...cfg }
+  if (isSigrokConfig(cfg)) {
+    out.channels = Object.fromEntries(Object.entries(cfg.channels).map(([k, v]) => [k, moved(v)]))
+  } else if (!isStackedConfig(cfg)) {
+    for (const k of NATIVE_DECODERS_BY_KIND[cfg.kind]?.channelKeys ?? []) out[k] = moved((cfg as Record<string, unknown>)[k])
+  }
+  return lost ? null : (out as T)
+}
+
+/**
+ * All channels of a decoder must be on the same device, so choosing a channel on another device
+ * takes the rest along, to the same numbers there.
+ */
+function keepOnOneDevice<T extends DecoderConfig>(cfg: T, changed: unknown[]): T {
+  const used = decoderChannels(cfg)
+  if (used.every((ch) => channelDevice(ch) === channelDevice(used[0]))) return cfg
+  // Of a changed list of bits, the one on another device than the rest is the new one.
+  const picked = changed.filter((v): v is number => typeof v === 'number' && used.includes(v))
+  const rest = used.filter((ch) => !picked.includes(ch))
+  const from = channelDevice(rest[0] ?? picked[0])
+  const device = channelDevice(picked.find((ch) => channelDevice(ch) !== from) ?? picked[0] ?? used[0])
+  const counts: number[] = []
+  for (const c of get().channels) counts[channelDevice(c.index)] = (counts[channelDevice(c.index)] ?? 0) + 1
+  return mapDecoderChannels(cfg, (ch) => {
+    const there = moveChannel(ch, () => device)!
+    return hasChannel(counts, there) ? there : device * DEVICE_CHANNELS
+  })!
+}
+
 export async function updateDecoder(id: number, patch: Partial<DecoderConfig>) {
   const d = get().decoders.find((x) => x.id === id)
   if (!d) return
   if (isSigrokConfig(d.config)) {
     const p = patch as Partial<SigrokDecoderConfig>
-    const config: SigrokDecoderConfig = {
-      ...d.config,
-      ...(p.channels ? { channels: { ...d.config.channels, ...p.channels } } : {}),
-      ...(p.options ? { options: { ...d.config.options, ...p.options } } : {})
-    }
+    const config = keepOnOneDevice(
+      {
+        ...d.config,
+        ...(p.channels ? { channels: { ...d.config.channels, ...p.channels } } : {}),
+        ...(p.options ? { options: { ...d.config.options, ...p.options } } : {})
+      } as SigrokDecoderConfig,
+      Object.values(p.channels ?? {})
+    )
     set({ decoders: get().decoders.map((x) => (x.id === id ? { ...x, config, error: null } : x)) })
     try {
       await bridge.sigrokUpdateDecoder?.(id, config)
@@ -1770,7 +2025,7 @@ export async function updateDecoder(id: number, patch: Partial<DecoderConfig>) {
     }
     return
   }
-  const config = { ...d.config, ...patch } as NativeDecoderConfig
+  const config = keepOnOneDevice({ ...d.config, ...patch } as NativeDecoderConfig, Object.values(patch).flat())
   set({ decoders: get().decoders.map((x) => (x.id === id ? { ...x, config } : x)) })
   try {
     await engine.updateDecoder(id, config)
@@ -1941,7 +2196,7 @@ export async function applyDetectedProtocol(proto: DetectedProtocol, applyNames 
   if (applyNames) {
     for (const s of proto.suggestedNames) {
       const ch = get().channels.find((c) => c.index === s.channel)
-      if (ch && ch.name === `D${s.channel}`) updateChannel(s.channel, { name: s.name })
+      if (ch && ch.name === `D${ownChannel(s.channel)}`) updateChannel(s.channel, { name: s.name })
     }
   }
   const exists = get().decoders.some((d) => sameDecoderConfig(d.config, proto.config))
@@ -2165,6 +2420,7 @@ async function applyLoadedCapture(path: string, loaded: LoadedCapture) {
 
     set({
       channels,
+      channelDevices: [],
       decoders: restoredDecoders,
       missingSamplerate,
       simMeta: null,
@@ -2196,6 +2452,7 @@ async function applyLoadedCapture(path: string, loaded: LoadedCapture) {
     const buses = makeBusTracks(sim)
     set({
       channels: makeChannels(names.length, names),
+      channelDevices: [],
       missingSamplerate,
       simMeta: sim ?? null,
       buses,
@@ -2429,10 +2686,7 @@ export async function copyDiagnosticReport() {
 export function diffInputKey(s = get()): string {
   const ref = s.diff.reference
   if (!ref) return 'no-ref'
-  const chNames = Array.from({ length: s.channels.length }, (_, i) => `D${i}`)
-  for (const c of s.channels) {
-    if (c.index >= 0 && c.index < chNames.length) chNames[c.index] = c.name
-  }
+  const chNames = hardwareChannelNames()
   const primary = getPrimaryMarkerSample(s.markers, s.markerRange)
   const markerA = primary !== null ? Math.round(primary) : 'null'
   return [
@@ -3025,14 +3279,14 @@ function defaultPipelineStages(): PipelineStage[] {
   return [
     {
       id: 'stage-0',
-      label: chs[0]?.name ?? `D${ch0}`,
+      label: chs[0]?.name ?? `D${ownChannel(ch0)}`,
       kind: { kind: 'gpioEdge', channel: ch0, edge: 'rising' },
       minDelayUs: 0,
       maxDelayUs: 0
     },
     {
       id: 'stage-1',
-      label: chs[1]?.name ?? `D${ch1}`,
+      label: chs[1]?.name ?? `D${ownChannel(ch1)}`,
       kind: { kind: 'gpioEdge', channel: ch1, edge: 'rising' },
       minDelayUs: 0,
       maxDelayUs: 5000

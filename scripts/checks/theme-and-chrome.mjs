@@ -8,6 +8,8 @@
 // 4. Captured state with decoded UART/I²C/SPI/PWM pills, markers, and overview in both Light & Dark
 // 5. StatusBar omits duplicated sample rate / duration and uses subtle muted Done completion icon
 
+import { devicePicker } from './device-picker.mjs'
+
 const expect = (ok, what) => {
   if (!ok) throw new Error(`FAIL: ${what}`)
   console.log(`ok ${what}`)
@@ -72,7 +74,7 @@ export default async ({ page, app, shot }) => {
 
   // Capture from Demo device in Light theme with Auto-Detected decoders & markers.
   await selectTheme('Light')
-  const device = page.locator('.field', { hasText: 'Device' }).locator('select')
+  const device = devicePicker(page)
   const demo = await device.locator('option', { hasText: 'Demo' }).first().getAttribute('value')
   if ((await device.inputValue()) !== demo) await device.selectOption(demo)
   await page.locator('.field', { hasText: 'Duration' }).locator('select').selectOption({ value: '0.1' })

@@ -23,13 +23,15 @@ import {
   updateBus,
   updateChannel,
   zoomAt,
-  zoomToSpan
+  zoomToSpan,
+  hardwareChannelNames
 } from '../actions'
 import { analogRange, annKey, drawFrame, type Burst, type Frame, type Highlight, type Marquee } from '../draw'
+import { analogDevice, channelDevice, deviceParts, ownAnalog, ownChannel, ownView, placementKey } from '../devices'
 import { fmtFreq, fmtTime } from '../format'
 import { heightKey, layoutRows, rowTrackKey, RULER_H, type Row } from '../layout'
 import { getPrimaryMarkerSample } from '../markers'
-import { get, PALETTE, set, useStore, type Hover } from '../store'
+import { get, PALETTE, set, useDeviceTags, useStore, type Hover } from '../store'
 import type { AnalogChannel, Annotation, BusFormat, BusSpan, BusTrack, Channel, ScalarStateSpan, TriggerCondition } from '../types'
 import { ChannelMenu } from './ChannelMenu'
 import { annotationAt } from '../view'
@@ -79,6 +81,7 @@ const BURST_GAP_PX = 8
 const HIT_PX = 2
 
 export function Waveform() {
+  const tags = useDeviceTags()
   const channels = useStore((s) => s.channels)
   const analogChannels = useStore((s) => s.analogChannels)
   const decoders = useStore((s) => s.decoders)
@@ -146,7 +149,7 @@ export function Waveform() {
   const draw = useRef({ pending: false, busy: false, again: false })
   const cache = useRef<{
     waveKey: string
-    wave: Frame['wave']
+    waves: Map<number, Frame['wave']>
     annKey: string
     anns: Map<string, Annotation[]>
     refKey: string
@@ -159,7 +162,7 @@ export function Waveform() {
     analogWaves: NonNullable<Frame['analogWaves']>
   }>({
     waveKey: '',
-    wave: null,
+    waves: new Map(),
     annKey: '',
     anns: new Map(),
     refKey: '',
@@ -190,7 +193,8 @@ export function Waveform() {
       const cols = Math.ceil(w * dpr)
       const c = cache.current
 
-      const waveKey = `${status.captureId}:${status.samples}:${view.start}:${view.spp}:${cols}`
+      const parts = deviceParts(status)
+      const waveKey = `${status.captureId}:${status.samples}:${placementKey(status)}:${view.start}:${view.spp}:${cols}`
       const end = view.start + w * view.spp
       const decRows = vis.filter((r): r is Extract<Row, { kind: 'decoder' }> => r.kind === 'decoder')
       const busRows = vis.filter((r): r is Extract<Row, { kind: 'bus' }> => r.kind === 'bus')
@@ -213,10 +217,7 @@ export function Waveform() {
           ? `${waveKey}:${busRows.map((r) => `${r.bus.id}:${r.bus.format}`).join(',')}`
           : 'off'
 
-      const chNames = Array.from({ length: st.channels.length }, (_, i) => `D${i}`)
-      for (const ch of st.channels) {
-        if (ch.index >= 0 && ch.index < chNames.length) chNames[ch.index] = ch.name
-      }
+      const chNames = hardwareChannelNames()
       const refActive = Boolean(diff.reference && diff.ghostOverlay && status.samples > 0 && status.samplerate > 0)
       const primaryMarker = getPrimaryMarkerSample(markers, st.markerRange)
       const markerAKey = diff.anchor === 'markerA' ? (primaryMarker !== null ? Math.round(primaryMarker) : 'null') : '-'
@@ -228,17 +229,17 @@ export function Waveform() {
         waveKey === c.waveKey
           ? null
           : status.samples === 0
-            ? Promise.resolve<Frame['wave']>(null)
-            : view.spp >= 1
-              ? engine
-                  .render(view.start, view.spp / dpr, cols)
-                  .then((data): Frame['wave'] => ({ kind: 'lod', data, start: view.start, spp: view.spp }))
-              : (() => {
-                  const first = Math.max(0, Math.floor(view.start))
-                  return engine
-                    .samples(first, Math.ceil(w * view.spp) + 2)
-                    .then((data): Frame['wave'] => ({ kind: 'raw', data, first }))
-                })()
+            ? Promise.resolve<Frame['wave'][]>([])
+            : Promise.all(
+                parts.map((part, device): Promise<Frame['wave']> => {
+                  const { start, spp } = ownView(view, part)
+                  if (spp >= 1) {
+                    return engine.render(start, spp / dpr, cols, device).then((data) => ({ kind: 'lod', data, start, spp }))
+                  }
+                  const first = Math.max(0, Math.floor(start))
+                  return engine.samples(first, Math.ceil(w * spp) + 2, device).then((data) => ({ kind: 'raw', data, first }))
+                })
+              )
 
       const annsPromise =
         annK === c.annKey
@@ -286,18 +287,18 @@ export function Waveform() {
           : analogK === c.analogKey
             ? null
             : Promise.all(
-                analogRows.map((r) =>
-                  view.spp >= 1
-                    ? engine
-                        .analogRender(r.analog.index, view.start, view.spp / dpr, cols)
-                        .then((data) => ({ kind: 'lod' as const, data, start: view.start, spp: view.spp }))
-                    : (() => {
-                        const first = Math.max(0, Math.floor(view.start))
-                        return engine
-                          .analogSamples(r.analog.index, first, Math.ceil(w * view.spp) + 2)
-                          .then((data) => ({ kind: 'raw' as const, data, first }))
-                      })()
-                )
+                analogRows.map((r) => {
+                  const { start, spp } = ownView(view, parts[analogDevice(r.analog.index)] ?? parts[0])
+                  if (spp >= 1) {
+                    return engine
+                      .analogRender(r.analog.index, start, spp / dpr, cols)
+                      .then((data) => ({ kind: 'lod' as const, data, start, spp }))
+                  }
+                  const first = Math.max(0, Math.floor(start))
+                  return engine
+                    .analogSamples(r.analog.index, first, Math.ceil(w * spp) + 2)
+                    .then((data) => ({ kind: 'raw' as const, data, first }))
+                })
               )
 
       if (
@@ -317,7 +318,7 @@ export function Waveform() {
           analogPromise
         ])
         if (wavePromise !== null) {
-          c.wave = nextWave
+          c.waves = new Map((nextWave ?? []).map((wave, device) => [device, wave]))
           c.waveKey = waveKey
         }
         if (annsPromise !== null && nextAnns !== null) {
@@ -403,7 +404,9 @@ export function Waveform() {
         trigger: status.trigger,
         rows: vis,
         scrollY: scrollRef.current,
-        wave: c.wave,
+        wave: c.waves.get(0) ?? null,
+        moreWaves: c.waves,
+        parts: status.devices?.length ? parts : undefined,
         annotations: c.anns,
         markers: st.markers,
         markerRange: st.markerRange,
@@ -968,6 +971,7 @@ export function Waveform() {
                 key={key}
                 trackKey={key}
                 ch={r.ch}
+                tag={tags[channelDevice(r.ch.index)]}
                 resizeKey={heightKey(r)!}
                 top={r.y}
                 height={r.h}
@@ -999,6 +1003,7 @@ export function Waveform() {
                 key={key}
                 trackKey={key}
                 analog={r.analog}
+                tag={tags[analogDevice(r.analog.index)]}
                 resizeKey={heightKey(r)!}
                 top={r.y}
                 height={r.h}
@@ -1149,6 +1154,15 @@ function ResizeHandle({ rowKey, height }: { rowKey: string; height: number }) {
   )
 }
 
+/** Short name of the device a channel is on, shown when several are recorded. */
+function DeviceTag({ name }: { name: string }) {
+  return (
+    <span className="device-tag" title={name}>
+      {name}
+    </span>
+  )
+}
+
 const BUS_FORMATS: { value: BusFormat; label: string }[] = [
   { value: 'hex', label: 'Hex' },
   { value: 'dec', label: 'Dec' },
@@ -1234,6 +1248,7 @@ const ANALOG_COLORS = ['#38bdf8', '#c084fc', '#4ade80', '#fb923c', '#f472b6', '#
 const AnalogLabel = memo(function AnalogLabel({
   trackKey,
   analog,
+  tag,
   resizeKey,
   top,
   height,
@@ -1246,6 +1261,7 @@ const AnalogLabel = memo(function AnalogLabel({
 }: {
   trackKey: string
   analog: AnalogChannel
+  tag?: string
   resizeKey: string
   top: number
   height: number
@@ -1278,7 +1294,8 @@ const AnalogLabel = memo(function AnalogLabel({
       onDragEnd={onDragEnd}
     >
       <span className="ch-bar clickable" style={{ background: analog.color }} onClick={cycleColor} title="Click to change color" />
-      <span className="analog-tag mono">A{analog.index}</span>
+      {tag && <DeviceTag name={tag} />}
+      <span className="analog-tag mono">A{ownAnalog(analog.index)}</span>
       <span className="analog-meta">
         <span className="analog-name" title={`${analog.name} (analog)`}>
           {analog.name}
@@ -1300,6 +1317,7 @@ const AnalogLabel = memo(function AnalogLabel({
 const ChannelLabel = memo(function ChannelLabel({
   trackKey,
   ch,
+  tag,
   resizeKey,
   top,
   height,
@@ -1314,6 +1332,7 @@ const ChannelLabel = memo(function ChannelLabel({
 }: {
   trackKey: string
   ch: Channel
+  tag?: string
   resizeKey: string
   top: number
   height: number
@@ -1349,14 +1368,16 @@ const ChannelLabel = memo(function ChannelLabel({
       onDragEnd={onDragEnd}
     >
       <span className="ch-bar clickable" style={{ background: ch.color }} onClick={cycleColor} title="Click to change color" />
-      <span className="ch-index">D{ch.index}</span>
+      {tag && <DeviceTag name={tag} />}
+      {/* Beside a device name there is no room to say the default name twice. */}
+      {!(tag && ch.name === `D${ownChannel(ch.index)}`) && <span className="ch-index">D{ownChannel(ch.index)}</span>}
       {editing ? (
         <input
           autoFocus
           className="ch-input"
           defaultValue={ch.name}
           onBlur={(e) => {
-            updateChannel(ch.index, { name: e.target.value.trim() || `D${ch.index}` })
+            updateChannel(ch.index, { name: e.target.value.trim() || `D${ownChannel(ch.index)}` })
             setEditing(false)
           }}
           onKeyDown={(e) => (e.key === 'Enter' || e.key === 'Escape') && (e.target as HTMLInputElement).blur()}

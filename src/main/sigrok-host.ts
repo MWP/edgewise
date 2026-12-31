@@ -129,9 +129,13 @@ export interface EngineExternalBridge {
   }
   decoderFramesJson?: (id: number) => string
   removeDecoder: (id: number) => void
+  /** Which of several devices a decoder reads. */
+  decoderDevice?: (id: number) => number
+  setExternalDecoderDevice?: (id: number, device: number) => void
   extractTransitions: (
     channelMask: bigint,
-    maxTransitions?: number
+    maxTransitions?: number,
+    device?: number
   ) => {
     captureId: number
     samplerate: number
@@ -914,6 +918,7 @@ export class SigrokHost {
           return { ok: false, cancelled: true, annotationCount: 0 }
         }
 
+        engine.setExternalDecoderDevice?.(id, engine.decoderDevice?.(parentId) ?? 0)
         const parent = loadParentFrames(parentId)
         if (parent.totalSamples === 0 || parent.frames.length === 0) {
           storeFrames([])
@@ -971,14 +976,30 @@ export class SigrokHost {
       }
     }
 
+    // Each device has 64 channel numbers; the decoder gets its device's own ones.
     let channelMask = 0n
-    for (const chIdx of Object.values(inst.config.channels)) {
-      if (typeof chIdx === 'number' && Number.isInteger(chIdx) && chIdx >= 0 && chIdx < 64) {
-        channelMask |= 1n << BigInt(chIdx)
+    let device = 0
+    const channels: typeof inst.config.channels = {}
+    for (const [name, chIdx] of Object.entries(inst.config.channels)) {
+      channels[name] = chIdx
+      if (typeof chIdx === 'number' && Number.isInteger(chIdx) && chIdx >= 0) {
+        const own = chIdx % 64
+        if (channelMask !== 0n && device !== Math.floor(chIdx / 64)) {
+          storeFrames([])
+          storeAnnotations(emptyRows())
+          return { ok: false, annotationCount: 0, error: 'All channels of a decoder must be on the same device' }
+        }
+        device = Math.floor(chIdx / 64)
+        channels[name] = own
+        channelMask |= 1n << BigInt(own)
       }
     }
+    engine.setExternalDecoderDevice?.(id, device)
 
-    const stream = engine.extractTransitions(channelMask, DEFAULT_MAX_TRANSITIONS)
+    const stream =
+      device === 0
+        ? engine.extractTransitions(channelMask, DEFAULT_MAX_TRANSITIONS)
+        : engine.extractTransitions(channelMask, DEFAULT_MAX_TRANSITIONS, device)
     if (stream.totalSamples === 0) {
       storeFrames([])
       storeAnnotations(emptyRows())
@@ -994,7 +1015,7 @@ export class SigrokHost {
         totalSamples: stream.totalSamples,
         initialValue: stream.initialValue,
         transitions: stream.data,
-        channels: inst.config.channels,
+        channels,
         options: inst.config.options,
         capturePython: inst.meta.outputs.length > 0
       })

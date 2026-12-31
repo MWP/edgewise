@@ -53,7 +53,8 @@ import {
   sortAndTagSerialPorts,
   type SerialConnectDialogProps
 } from '../components/SerialConnectPopover'
-import { CONNECT_SERIAL_OPTION_VALUE, PairedSerialIssueBannerView, TopBar } from '../components/TopBar'
+import { CONNECT_SERIAL_OPTION_VALUE } from '../components/DevicePicker'
+import { PairedSerialIssueBannerView, TopBar } from '../components/TopBar'
 import {
   DEFAULT_SERIAL_BAUD,
   fitToDevice,

@@ -12,6 +12,8 @@
 //    Stats scope ("Markers B → D"), and Timing Contracts scope ("B → D").
 // 6. Deleting an individual marker removes it cleanly and updates pairwise deltas.
 
+import { devicePicker } from './device-picker.mjs'
+
 const expect = (ok, what) => {
   if (!ok) throw new Error(`FAIL: ${what}`)
   console.log(`ok ${what}`)
@@ -30,7 +32,7 @@ export default async ({ page, shot }) => {
   await page.waitForSelector('.capture-btn')
   await page.waitForTimeout(300)
 
-  const device = page.locator('.field', { hasText: 'Device' }).locator('select')
+  const device = devicePicker(page)
   const demo = await device.locator('option', { hasText: 'Demo' }).first().getAttribute('value')
   if ((await device.inputValue()) !== demo) await device.selectOption(demo)
   await page.locator('.field', { hasText: 'Duration' }).locator('select').selectOption({ value: '0.1' })

@@ -6,6 +6,8 @@
 // value. Runs a triggered "Until stopped" capture with a 10 ms pre-trigger and checks
 // the trigger position is 10 ms of samples. Then checks a 250 ms time survives a
 // reload and that Reset Capture Settings puts it back to 100 ms. Ends with defaults saved.
+import { devicePicker } from './device-picker.mjs'
+
 const expect = (ok, what) => {
   if (!ok) throw new Error(what)
   console.log(`ok ${what}`)
@@ -18,7 +20,7 @@ const clickMenu = (app, label) =>
   }, label)
 
 export default async ({ page, app, shot, rec }) => {
-  const device = page.locator('.field', { hasText: 'Device' }).locator('select')
+  const device = devicePicker(page)
   const duration = page.locator('.field', { hasText: 'Duration' }).locator('select')
   const chip = page.locator('.field.trigger .chip')
   const slider = page.locator('.popover .slider input[type=range]')

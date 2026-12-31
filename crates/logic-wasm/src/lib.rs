@@ -389,7 +389,7 @@ impl WasmEngine {
             Some(n) => n as usize,
             None => 250_000,
         };
-        let stream = self.inner.extract_transitions(mask, max_t);
+        let stream = self.inner.extract_transitions(mask, max_t, 0, false);
         let mut interleaved = Vec::with_capacity(stream.transitions.len() * 2);
         for &(sample, val) in &stream.transitions {
             interleaved.push(sample);

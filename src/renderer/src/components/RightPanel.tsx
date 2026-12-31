@@ -1,3 +1,4 @@
+import { analogDevice, ownChannel } from '../devices'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   AlertTriangle,
@@ -63,7 +64,7 @@ import { PipelinePanel } from './PipelinePanel'
 import { CUSTOM_DECODER_TEMPLATES, type CustomDecoderTemplate } from '../customDecoderTemplates'
 import { fmtCount, fmtFreq, fmtTime, fmtVolt } from '../format'
 import { computeConsecutiveDeltas, computePairDelta, resolveMarkerRange, sortMarkersBySample } from '../markers'
-import { get, set, useStore, type InspectorTab } from '../store'
+import { get, set, useStore, type InspectorTab, channelTitle, useDeviceTags } from '../store'
 import {
   compatibleNativeStackedDecoders,
   compatibleStackedDecoders,
@@ -509,6 +510,7 @@ function AnalyzerCard({
   const [stackQuery, setStackQuery] = useState('')
   const stackRef = useRef<HTMLDivElement>(null)
   const byIndex = useMemo(() => [...channels].sort((a, b) => a.index - b.index), [channels])
+  const tags = useDeviceTags()
 
   const outputs = useMemo(() => decoderOutputs(d), [d])
   const nativeStackOptions = useMemo(() => compatibleNativeStackedDecoders(d), [d])
@@ -553,7 +555,7 @@ function AnalyzerCard({
 
   const summary = (() => {
     const c = d.config
-    const name = (i: unknown) => (typeof i === 'number' ? byIndex.find((x) => x.index === i)?.name ?? `D${i}` : '—')
+    const name = (i: unknown) => (typeof i === 'number' ? channelTitle(byIndex.find((x) => x.index === i) ?? { index: i, name: `D${ownChannel(i)}` }, tags) : '—')
     if (isSigrokConfig(c)) {
       if (c.decoderId.startsWith('custom:')) {
         return c.decoderId.slice('custom:'.length)
@@ -770,7 +772,7 @@ function AnalyzerCard({
                       >
                         {byIndex.map((c) => (
                           <option key={c.index} value={c.index}>
-                            {c.name}
+                            {channelTitle(c, tags)}
                           </option>
                         ))}
                       </select>
@@ -795,7 +797,7 @@ function AnalyzerCard({
                         <option value="">None</option>
                         {byIndex.map((c) => (
                           <option key={c.index} value={c.index}>
-                            {c.name}
+                            {channelTitle(c, tags)}
                           </option>
                         ))}
                       </select>
@@ -863,7 +865,7 @@ function AnalyzerCard({
                       {f.type === 'channel?' && <option value="">None</option>}
                       {byIndex.map((c) => (
                         <option key={c.index} value={c.index}>
-                          {c.name}
+                          {channelTitle(c, tags)}
                         </option>
                       ))}
                     </select>
@@ -882,9 +884,9 @@ function AnalyzerCard({
                           key={c.index}
                           className={`bit-chip ${sel.includes(c.index) ? 'on' : ''}`}
                           onClick={() => toggleBit(c.index)}
-                          title={`${c.name} (D${c.index})`}
+                          title={`${channelTitle(c, tags)} (D${ownChannel(c.index)})`}
                         >
-                          D{c.index}
+                          D{ownChannel(c.index)}
                         </button>
                       ))}
                     </div>
@@ -1560,6 +1562,7 @@ function StatsView({
   channels: { index: number; name: string; color: string }[]
   scopeLabel: string
 }) {
+  const tags = useDeviceTags()
   if (!stats.length) return <div className="hint">Capture or open a trace to view per-channel edge, frequency, duty, pulse width and voltage statistics.</div>
   return (
     <div className="inspector-scroll">
@@ -1576,15 +1579,16 @@ function StatsView({
       </div>
       {stats.map((st) => {
         const ch = channels.find((c) => c.index === st.channel)
+        const name = channelTitle(ch ?? { index: st.channel, name: `D${ownChannel(st.channel)}` }, tags)
         const minW =
           st.minHighS !== null && st.minLowS !== null
             ? Math.min(st.minHighS, st.minLowS)
             : st.minHighS ?? st.minLowS
         return (
-          <div key={st.channel} className="stats-grid stats-row" title={`${ch?.name ?? `D${st.channel}`} · ${st.activityKind} · ↑${st.rising} ↓${st.falling}`}>
+          <div key={st.channel} className="stats-grid stats-row" title={`${name} · ${st.activityKind} · ↑${st.rising} ↓${st.falling}`}>
             <span className="stats-ch">
               <span className="dot" style={{ background: ch?.color ?? 'var(--accent)' }} />
-              {ch?.name ?? `D${st.channel}`}
+              {name}
             </span>
             <span className="mono">{fmtCount(st.edges)}</span>
             <span className="mono">{st.freqHz ? fmtFreq(st.freqHz) : st.activityKind}</span>
@@ -1602,6 +1606,7 @@ function StatsView({
 
 function AnalogStatsBlock({ st }: { st: AnalogStats }) {
   const ch = useStore((s) => s.analogChannels.find((a) => a.index === st.channel))
+  const tag = useDeviceTags()[analogDevice(st.channel)]
   if (!ch) return null
   const show = (v: number | null, fmt: (v: number) => string) => (v === null ? '—' : fmt(v))
   const volts = (v: number | null) => show(v, (x) => fmtVolt(x, ch.unit))
@@ -1620,7 +1625,7 @@ function AnalogStatsBlock({ st }: { st: AnalogStats }) {
     <div className="astats" data-analog-stats={st.channel}>
       <div className="stats-ch">
         <span className="dot" style={{ background: ch.color }} />
-        {ch.name}
+        {tag ? `${tag} · ${ch.name}` : ch.name}
       </div>
       <dl>
         {values.map(([label, value, hint]) => (

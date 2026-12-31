@@ -11,6 +11,8 @@
 // 4. Dragging a decoder row (I²C Data) above D0 in the gutter reorders both the
 //    gutter and canvas rows, stays click-aligned, and persists across reload.
 
+import { devicePicker } from './device-picker.mjs'
+
 const expect = (ok, what) => {
   if (!ok) throw new Error(what)
   console.log(`ok ${what}`)
@@ -18,7 +20,7 @@ const expect = (ok, what) => {
 
 export default async ({ app, page, shot }) => {
   const mod = (await app.evaluate(() => process.platform)) === 'darwin' ? 'Meta' : 'Control'
-  const device = page.locator('.field', { hasText: 'Device' }).locator('select')
+  const device = devicePicker(page)
   const demo = await device.locator('option', { hasText: 'Demo' }).first().getAttribute('value')
   if ((await device.inputValue()) !== demo) await device.selectOption(demo)
   await page.locator('.field', { hasText: 'Duration' }).locator('select').selectOption({ value: '0.1' })
@@ -30,7 +32,7 @@ export default async ({ app, page, shot }) => {
   await page.waitForTimeout(300)
 
   // Select Demo device and add UART + I²C decoders.
-  const devSelect = page.locator('.field', { hasText: 'Device' }).locator('select')
+  const devSelect = devicePicker(page)
   const demoVal = await devSelect.locator('option', { hasText: 'Demo' }).first().getAttribute('value')
   if ((await devSelect.inputValue()) !== demoVal) await devSelect.selectOption(demoVal)
   await page.locator('.field', { hasText: 'Duration' }).locator('select').selectOption({ value: '0.1' })

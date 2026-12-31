@@ -2,6 +2,7 @@
 
 use crate::capture::{all_channels_mask, channel_mask, Capture, Snapshot, MAX_CHANNELS};
 use crate::decoders::{class, Annotation, DecoderConfig};
+use crate::timeline::split_channel;
 use serde::{Deserialize, Serialize};
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
@@ -242,7 +243,10 @@ pub(crate) fn primary_channel(cfg: &DecoderConfig) -> Option<u8> {
 /// Remaps all configured channel indices using `map[cur_ch] -> Option<ref_ch>`.
 /// Returns `None` if any required channel is unmapped.
 pub(crate) fn remap_channels(cfg: &DecoderConfig, map: &[Option<u8>; MAX_CHANNELS]) -> Option<DecoderConfig> {
-    let r = |ch: u8| -> Option<u8> { map.get(ch as usize).copied().flatten() };
+    remap_channels_with(cfg, &|ch| map.get(ch as usize).copied().flatten())
+}
+
+pub(crate) fn remap_channels_with(cfg: &DecoderConfig, r: &dyn Fn(u8) -> Option<u8>) -> Option<DecoderConfig> {
     let ro = |ch: Option<u8>| -> Option<Option<u8>> {
         match ch {
             None => Some(None),
@@ -404,6 +408,21 @@ pub(crate) fn remap_channels(cfg: &DecoderConfig, map: &[Option<u8>; MAX_CHANNEL
         #[allow(unreachable_patterns)]
         other => other.clone(),
     })
+}
+
+/// The device a decoder's channels are on, and its configuration with that device's own channel
+/// numbers. Fails if they are on several; None for a decoder without channels.
+pub(crate) fn on_device(cfg: &DecoderConfig) -> Result<Option<(usize, DecoderConfig)>, String> {
+    let device = std::cell::Cell::new(None);
+    let own = remap_channels_with(cfg, &|ch| {
+        let (d, c) = split_channel(ch);
+        (*device.get().get_or_insert(d) == d).then(|| {
+            device.set(Some(d));
+            c
+        })
+    });
+    let own = own.ok_or("All channels of a decoder must be on the same device")?;
+    Ok(device.get().map(|d| (d, own)))
 }
 
 pub(crate) fn decoder_label(cfg: &DecoderConfig, ch_names: &[String]) -> String {

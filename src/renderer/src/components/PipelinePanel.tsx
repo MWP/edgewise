@@ -1,3 +1,4 @@
+import { ownChannel } from '../devices'
 import { useEffect, useMemo, useState } from 'react'
 import { AlertTriangle, Pencil, Play, Plus, ScanSearch, Trash2, X } from 'lucide-react'
 import {
@@ -14,7 +15,7 @@ import {
   updatePipelineSpec
 } from '../actions'
 import { fmtTime } from '../format'
-import { useStore } from '../store'
+import { useStore, channelTitle, useDeviceTags } from '../store'
 import type {
   CausalTraceStatus,
   DecoderInst,
@@ -156,6 +157,7 @@ function statusBadgeCls(st: CausalTraceStatus): string {
 }
 
 export function PipelinePanel() {
+  const tags = useDeviceTags()
   const pipeline = useStore((s) => s.pipeline)
   const decoders = useStore((s) => s.decoders)
   const channels = useStore((s) => s.channels)
@@ -572,7 +574,7 @@ export function PipelinePanel() {
                         >
                           {byIndex.map((c) => (
                             <option key={c.index} value={c.index}>
-                              D{c.index} · {c.name}
+                              D{ownChannel(c.index)} · {channelTitle(c, tags)}
                             </option>
                           ))}
                         </select>

@@ -1,6 +1,7 @@
 // Channel list menu: node scripts/ui.mjs scripts/checks/channel-menu.mjs
 //
 // Right-clicks the demo device's channels: auto-layout, matching heights and voltage ranges.
+import { devicePicker } from './device-picker.mjs'
 import { waitForAppReady } from './novel_features/helpers.mjs'
 
 const expect = (ok, what) => {
@@ -58,7 +59,7 @@ export default async ({ page, app, shot }) => {
   }
 
   await resize(860)
-  const device = page.locator('.field', { hasText: 'Device' }).locator('select')
+  const device = devicePicker(page)
   await device.selectOption(await device.locator('option', { hasText: 'Demo' }).first().getAttribute('value'))
   await capture()
   const defaults = await heights()

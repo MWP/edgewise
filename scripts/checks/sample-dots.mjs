@@ -2,6 +2,7 @@
 //
 // Zooms a demo capture in to the maximum and out again, counting the dots drawn on
 // the canvas, and saves screenshots of both.
+import { devicePicker } from './device-picker.mjs'
 import { waitForAppReady } from './novel_features/helpers.mjs'
 
 const expect = (ok, what) => {
@@ -11,7 +12,7 @@ const expect = (ok, what) => {
 
 export default async ({ page, shot }) => {
   await waitForAppReady(page)
-  const device = page.locator('.field', { hasText: 'Device' }).locator('select')
+  const device = devicePicker(page)
   await device.selectOption(await device.locator('option', { hasText: 'Demo' }).first().getAttribute('value'))
   await page.locator('.capture-btn').click()
   await page.locator('.analog-label').first().waitFor({ timeout: 15_000 })
