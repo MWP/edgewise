@@ -24,7 +24,11 @@ import {
   updateChannel,
   zoomAt,
   zoomToSpan,
-  hardwareChannelNames
+  hardwareChannelNames,
+  isBusy,
+  pickEdge,
+  setDeviceOffset,
+  toast
 } from '../actions'
 import { analogRange, annKey, drawFrame, type Burst, type Frame, type Highlight, type Marquee } from '../draw'
 import { analogDevice, channelDevice, deviceParts, ownAnalog, ownChannel, ownView, placementKey } from '../devices'
@@ -79,9 +83,12 @@ const MOD_SYM = bridge.platform === 'darwin' ? '⌘' : 'Ctrl+'
 // A burst's gaps are all shorter than this; the pointer may be this close outside one (CSS px).
 const BURST_GAP_PX = 8
 const HIT_PX = 2
+// An edge this close to a click is taken when lining up devices (CSS px).
+const EDGE_PICK_PX = 14
 
 export function Waveform() {
   const tags = useDeviceTags()
+  const edgePick = useStore((s) => s.edgePick)
   const channels = useStore((s) => s.channels)
   const analogChannels = useStore((s) => s.analogChannels)
   const decoders = useStore((s) => s.decoders)
@@ -426,7 +433,8 @@ export function Waveform() {
         scalarStates: c.scalarStates,
         busSpans: c.busSpans,
         analogWaves: c.analogWaves,
-        analogRanges: st.analogRanges
+        analogRanges: st.analogRanges,
+        pickedEdge: st.edgePick?.first ?? null
       })
     } finally {
       d.busy = false
@@ -689,7 +697,12 @@ export function Waveform() {
       return true
     }
     const onKey = (e: KeyboardEvent) => {
-      if (e.type === 'keydown' && e.key === 'Escape' && cancelMarquee()) {
+      const cancelPick = () => {
+        if (!get().edgePick) return false
+        set({ edgePick: null })
+        return true
+      }
+      if (e.type === 'keydown' && e.key === 'Escape' && (cancelMarquee() || cancelPick())) {
         e.preventDefault()
         e.stopImmediatePropagation()
         return
@@ -714,9 +727,32 @@ export function Waveform() {
   }, [requestDraw])
 
   // ---- pointer interaction ----
-  const drag = useRef<{ kind: 'pan' | 'marker' | 'marquee'; markerId?: string; x0: number; last: number; moved: boolean } | null>(
-    null
-  )
+  const drag = useRef<{
+    kind: 'pan' | 'marker' | 'marquee' | 'device'
+    markerId?: string
+    device?: { index: number; offset: number }
+    x0: number
+    last: number
+    moved: boolean
+  } | null>(null)
+
+  /** Moves the dragged device; one request in flight, latest wins. */
+  const deviceMove = useRef<{ busy: boolean; next: [number, number] | null }>({ busy: false, next: null })
+  const moveDevice = async (index: number, offset: number) => {
+    const m = deviceMove.current
+    m.next = [index, offset]
+    if (m.busy) return
+    m.busy = true
+    try {
+      while (m.next) {
+        const [i, o] = m.next
+        m.next = null
+        await setDeviceOffset(i, o)
+      }
+    } finally {
+      m.busy = false
+    }
+  }
 
   const local = (e: { clientX: number; clientY: number }) => {
     const r = plotRef.current!.getBoundingClientRect()
@@ -735,6 +771,16 @@ export function Waveform() {
       const hit = hitTest()
       if (hit) frameSpan(hit.start, hit.end)
       return
+    }
+    if (e.button === 0 && modRef.current && (row?.kind === 'channel' || row?.kind === 'analog')) {
+      const index = row.kind === 'channel' ? channelDevice(row.ch.index) : analogDevice(row.analog.index)
+      const d = status.devices?.[index]
+      if (d && !d.clock && !isBusy(status)) {
+        // Dragging moves the device on the time axis; without a drag it is a modified click.
+        ;(e.target as Element).setPointerCapture(e.pointerId)
+        drag.current = { kind: 'device', device: { index, offset: d.offset }, x0: x, last: x, moved: false }
+        return
+      }
     }
     if (e.button === 0 && modRef.current && row?.kind === 'channel') {
       // Modified click frames the burst, queried fresh at the click; it never pans.
@@ -802,7 +848,9 @@ export function Waveform() {
         return
       }
       if (Math.abs(x - dr.x0) > 3) dr.moved = true
-      if (dr.kind === 'pan') panBy(dr.last - x)
+      if (dr.kind === 'device') {
+        if (dr.moved) void moveDevice(dr.device!.index, dr.device!.offset + (x - dr.x0) * view.spp)
+      } else if (dr.kind === 'pan') panBy(dr.last - x)
       else if (dr.markerId) {
         moveMarker(dr.markerId, sample)
         if (e.shiftKey) {
@@ -829,7 +877,20 @@ export function Waveform() {
       }
       return
     }
+    if (dr?.kind === 'device' && !dr.moved) {
+      const t = burstTarget()
+      if (t) findBurst(t).then((b) => b && frameSpan(b.start, b.end))
+      return
+    }
     if (!dr || dr.moved || dr.kind !== 'pan') return
+    if (get().edgePick) {
+      const p = local(e)
+      const target = rowAt(p.y)
+      const { view } = get()
+      if (target?.kind === 'channel') void pickEdge(target.ch.index, view.start + p.x * view.spp, EDGE_PICK_PX * view.spp)
+      else toast('Click an edge on a digital channel')
+      return
+    }
     // Click on an annotation row focuses the data table.
     const { x, y } = local(e)
     const row = rowAt(y)
@@ -1116,10 +1177,11 @@ export function Waveform() {
         }}
         onDoubleClick={(e) => local(e).y < RULER_H && clearMarkers()}
         onWheel={onWheel}
-        style={marquee ? { cursor: 'zoom-in' } : highlight || burst ? { cursor: 'pointer' } : undefined}
+        style={edgePick ? { cursor: 'crosshair' } : marquee ? { cursor: 'zoom-in' } : highlight || burst ? { cursor: 'pointer' } : undefined}
       >
         <canvas ref={canvasRef} />
         <MarqueeHud marquee={marquee} />
+        <EdgePickHint />
         <HoverTip />
         <EmptyState />
       </div>
@@ -1429,6 +1491,25 @@ const ChannelLabel = memo(function ChannelLabel({
     </div>
   )
 })
+
+/** Says what to click next while lining up devices. */
+function EdgePickHint() {
+  const pick = useStore((s) => s.edgePick)
+  const devices = useStore((s) => s.status.devices)
+  if (!pick || !devices?.[pick.device]) return null
+  const name = devices[pick.device].name
+  const ownDone = pick.first && channelDevice(pick.first.channel) === pick.device
+  const text = !pick.first
+    ? `Click an edge on ${name} or on another device${pick.second ? ', far from the first point' : ''}`
+    : ownDone
+      ? 'Now click the same event on another device'
+      : `Now click the same event on ${name}`
+  return (
+    <div className="edge-pick-hint" role="status">
+      {text} <kbd>Esc</kbd>
+    </div>
+  )
+}
 
 function MarqueeHud({ marquee }: { marquee: Marquee | null }) {
   const view = useStore((s) => s.view)

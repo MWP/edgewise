@@ -69,12 +69,14 @@ describe('several devices', () => {
 
   it('starts all chosen devices with their own settings', async () => {
     toggleDevice('b')
+    // Measured with the second device setting the axis; now the first one does.
+    set({ drift: { 'a|b': 50 } })
     set({ duration: 0.1, channels: get().channels.map((c) => (c.index === 65 ? { ...c, trigger: 'rising' as const } : c)) })
     await startCapture()
     const [, opts] = calls.find(([m]) => m === 'start')!
     expect(opts.devices).toEqual([
-      { deviceId: 'a', name: 'Alpha', samplerate: 20e6, sampleLimit: 2e6, trigger: [] },
-      { deviceId: 'b', name: 'Beta', samplerate: 4e6, sampleLimit: 1000, trigger: [{ channel: 1, condition: 'rising' }], voltageThreshold: 1.2 }
+      { deviceId: 'a', name: 'Alpha', samplerate: 20e6, sampleLimit: 2e6, trigger: [], ppm: 0 },
+      { deviceId: 'b', name: 'Beta', samplerate: 4e6, sampleLimit: 1000, trigger: [{ channel: 1, condition: 'rising' }], voltageThreshold: 1.2, ppm: expect.closeTo(-49.9975, 4) }
     ])
     calls.length = 0
     selectDevice('a')

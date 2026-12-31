@@ -132,6 +132,8 @@ export interface DeviceStatus {
   step: number
   /** False while the offset only comes from when the samples arrived. */
   aligned: boolean
+  /** Edges matched by the user: one sets the offset, two the drift as well. */
+  matched: number
 }
 
 export interface DeviceStart {

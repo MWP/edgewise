@@ -1,5 +1,5 @@
 import { DECODER_DEFAULTS, decoderChannels, sameFx2Model } from './actions'
-import { DEVICE_CHANNELS, hasChannel, MAX_DEVICES, uniqueDeviceName, type MoreDevice } from './devices'
+import { DEVICE_CHANNELS, hasChannel, MAX_DEVICES, uniqueDeviceName, type Drift, type MoreDevice } from './devices'
 import { clampRowHeight, isHeightKey } from './layout'
 import { DURATIONS, makeChannels, type DecoderPlacement, type State } from './store'
 import { isStackedConfig, type Channel, type DecoderConfig, type DeviceInfo, type PairedSerialDevice, type TriggerCondition } from './types'
@@ -26,6 +26,8 @@ export interface Saved {
   deviceName?: string
   /** Optional devices recorded together with the first one (omitted when none). */
   moreDevices?: MoreDevice[]
+  /** Optional clock errors measured between devices (omitted when none). */
+  drift?: Drift
   samplerate: number
   duration: number
   pretrigger: number
@@ -88,7 +90,7 @@ export function clampThreshold(v: number, min: number, max: number, step = 0.1):
 
 export function toSaved(
   s: Pick<State, 'deviceId' | 'samplerate' | 'duration' | 'pretrigger' | 'pretriggerTime' | 'channels' | 'decoders'> &
-    Partial<Pick<State, 'decoderPlacement' | 'reverseChannels' | 'trackOrder' | 'voltageThreshold' | 'rowHeights' | 'autoLayout' | 'deviceName' | 'moreDevices'>>
+    Partial<Pick<State, 'decoderPlacement' | 'reverseChannels' | 'trackOrder' | 'voltageThreshold' | 'rowHeights' | 'autoLayout' | 'deviceName' | 'moreDevices' | 'drift'>>
 ): Saved {
   // Store channels indexed by hardware index for backward compatibility with v1 settings.
   const byIndex: (SavedChannel | null)[] = Array.from(
@@ -119,6 +121,7 @@ export function toSaved(
     deviceId: s.deviceId,
     ...(s.deviceName ? { deviceName: s.deviceName } : {}),
     ...(s.moreDevices?.length ? { moreDevices: s.moreDevices } : {}),
+    ...(s.drift && Object.keys(s.drift).length > 0 ? { drift: s.drift } : {}),
     samplerate: s.samplerate,
     duration: s.duration,
     pretrigger: s.pretrigger,
@@ -246,6 +249,7 @@ export function parseSaved(text: string | null): Saved | null {
     deviceId,
     deviceName,
     moreDevices,
+    drift,
     samplerate,
     duration,
     pretrigger,
@@ -260,6 +264,9 @@ export function parseSaved(text: string | null): Saved | null {
     autoLayout,
     decoders
   } = v
+  const parsedDrift = isObj(drift)
+    ? Object.entries(drift).filter((e): e is [string, number] => typeof e[1] === 'number' && Math.abs(e[1]) <= 1000)
+    : []
   const parsedMore = parseMoreDevices(moreDevices, deviceId)
   const parsedOrder =
     Array.isArray(channelOrder) && channelOrder.every((n) => typeof n === 'number' && Number.isInteger(n) && n >= 0)
@@ -285,6 +292,7 @@ export function parseSaved(text: string | null): Saved | null {
     deviceId: typeof deviceId === 'string' ? deviceId : null,
     ...(typeof deviceName === 'string' && deviceName.trim() ? { deviceName: deviceName.trim() } : {}),
     ...(parsedMore.length > 0 ? { moreDevices: parsedMore } : {}),
+    ...(parsedDrift.length > 0 ? { drift: Object.fromEntries(parsedDrift) } : {}),
     samplerate: typeof samplerate === 'number' ? samplerate : 0,
     duration: typeof duration === 'number' && DURATIONS.includes(duration) ? duration : DEFAULT_DURATION,
     pretrigger: typeof pretrigger === 'number' && pretrigger >= 0 && pretrigger <= 0.9 ? pretrigger : DEFAULT_PRETRIGGER,

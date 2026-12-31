@@ -119,3 +119,43 @@ export function moveRowKey(key: string, map: SlotMap): string | null {
   const device = map(Number(own ?? 0))
   return device === null ? null : `an:${device > 0 ? `${device}/` : ''}${name}`
 }
+
+const UNITS: Record<string, number> = { s: 1, ms: 1e-3, us: 1e-6, µs: 1e-6, μs: 1e-6, ns: 1e-9 }
+
+/** Reads a time such as `1.25 ms` or `-300us`, in seconds; plain numbers are milliseconds. */
+export function parseOffset(text: string): number | null {
+  const m = /^([+\-−]?)\s*(\d+(?:[.,]\d*)?|[.,]\d+)\s*(s|ms|us|µs|μs|ns)?$/i.exec(text.trim())
+  if (!m) return null
+  const value = Number(m[2].replace(',', '.')) * UNITS[(m[3] ?? 'ms').toLowerCase()]
+  return m[1] && m[1] !== '+' ? -value : value
+}
+
+/** A time exact to the nanosecond, readable by `parseOffset`. */
+export function formatOffset(seconds: number): string {
+  const ns = Math.round(seconds * 1e9)
+  const [unit, div] = Math.abs(ns) >= 1e6 ? ['ms', 1e6] : Math.abs(ns) >= 1e3 ? ['µs', 1e3] : ['ns', 1]
+  return `${ns / (div as number)} ${unit}`
+}
+
+/** Clock error in ppm of a device against another, by `deviceId|clockId`. */
+export type Drift = Record<string, number>
+
+/** The remembered drift of `id` against `clock`, also if it was measured the other way round. */
+export function knownDrift(drift: Drift, id: string, clock: string): number {
+  if (id === clock) return 0
+  const other = drift[`${clock}|${id}`]
+  return drift[`${id}|${clock}`] ?? (other === undefined ? 0 : (1 / (1 + other / 1e6) - 1) * 1e6)
+}
+
+export function rememberDrift(drift: Drift, id: string, clock: string, ppm: number): Drift {
+  const next = { ...drift }
+  delete next[`${clock}|${id}`]
+  delete next[`${id}|${clock}`]
+  if (ppm !== 0) next[`${id}|${clock}`] = ppm
+  return next
+}
+
+/** Which of the devices sets the time axis: the fastest, or the first of equally fast ones. */
+export function clockDevice(rates: number[]): number {
+  return rates.indexOf(Math.max(...rates))
+}

@@ -148,6 +148,12 @@ export const engine = {
   /** Discards the capture and goes back to idle; ignored while capturing. */
   clear: (): Promise<void> => call('clear'),
   setGlitchFilter: (minSamples: number): Promise<void> => call('setGlitchFilter', minSamples),
+  /** Moves a device: its first sample comes `offset` clock device samples after the clock device's. */
+  setDeviceOffset: (device: number, offset: number): Promise<void> => call('setDeviceOffset', device, offset),
+  resetDeviceAlignment: (device: number): Promise<void> => call('resetDeviceAlignment', device),
+  /** Moves the first channel's device so that its edge falls on the one of another device. */
+  matchEdges: (ownChannel: number, own: number, otherChannel: number, other: number, second: boolean): Promise<void> =>
+    call('matchEdges', ownChannel, own, otherChannel, other, second),
   /** Renames a device of the current capture. */
   setDeviceName: (device: number, name: string): Promise<void> => call('setDeviceName', device, name),
   setSamplerate: (rate: number): Promise<void> => call('setSamplerate', rate),

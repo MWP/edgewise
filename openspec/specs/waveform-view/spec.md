@@ -365,3 +365,20 @@ When a capture comes from several devices, all their channels SHALL be shown in 
 #### Scenario: Device that ended early
 - **WHEN** one device recorded 10 ms and the other 100 ms
 - **THEN** the first device's channels are shaded after its last sample
+
+### Requirement: Lining up devices
+The system SHALL let the user line up the devices of a finished capture with the device that sets the time axis, which itself can't be moved. The Align menu SHALL say whether devices are placed only by when their samples arrived, and offer for each other device an offset that can be typed or changed by one of its samples, matching an edge on it with an edge on another device, and a reset. Dragging one of its channels sideways with Ctrl (Cmd on macOS) held SHALL move the device with the pointer; without a drag, the click SHALL work as on a capture from one device.
+
+After a first match, matching a second pair of edges SHALL keep the first pair together and correct the drift between the clocks. A second point too close to the first, or one that means a clock error above 1000 ppm, SHALL be refused with the reason and change nothing. The drift SHALL be remembered for the pair of devices and used for later captures; the offset SHALL NOT.
+
+#### Scenario: Matching one edge
+- **WHEN** the user picks an edge on one device and the same event on the other
+- **THEN** both edges are at the same place on the time axis, to within a sample of each device
+
+#### Scenario: Correcting drift
+- **WHEN** one device's clock is 50 ppm slow and the user matches an event near the start and one near the end
+- **THEN** events in between line up too, and the menu shows the clock error
+
+#### Scenario: Next capture
+- **WHEN** the user records again after matching two points
+- **THEN** the drift correction still applies, and the devices are placed by when their samples arrived

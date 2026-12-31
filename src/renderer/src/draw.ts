@@ -115,6 +115,8 @@ export interface Frame {
   analogWaves?: Map<number, { kind: 'lod'; data: Float32Array; start: number; spp: number } | { kind: 'raw'; data: Float32Array; first: number }> | null
   /** Fixed scales by unit; other analog channels scale to what is visible. */
   analogRanges?: Record<string, [number, number]>
+  /** First edge chosen while lining up devices. */
+  pickedEdge?: { channel: number; sample: number } | null
 }
 
 export function annKey(id: number, row: number) {
@@ -276,6 +278,18 @@ export function drawFrame(ctx: CanvasRenderingContext2D, w: number, h: number, d
       const hl = f.highlight?.decoder === r.dec.id && f.highlight.row === r.row ? f.highlight : null
       drawAnnotations(ctx, w, r.y, r.h, f.annotations.get(annKey(r.dec.id, r.row)) ?? [], r.dec.color, x, hl, theme)
     }
+  }
+  const picked = f.pickedEdge && f.rows.find((r) => r.kind === 'channel' && r.ch.index === f.pickedEdge!.channel)
+  if (f.pickedEdge && picked) {
+    ctx.strokeStyle = theme.markerA
+    ctx.lineWidth = 2
+    ctx.beginPath()
+    ctx.moveTo(x(f.pickedEdge.sample), picked.y + 2)
+    ctx.lineTo(x(f.pickedEdge.sample), picked.y + picked.h - 2)
+    ctx.stroke()
+    ctx.beginPath()
+    ctx.arc(x(f.pickedEdge.sample), picked.y + picked.h / 2, 6, 0, Math.PI * 2)
+    ctx.stroke()
   }
   if (f.contractBracket) drawContractBracket(ctx, w, h, f.contractBracket, f, x, theme)
   if (f.causalTrace) drawCausalTrace(ctx, w, h, f.causalTrace, f.causalBottleneckHop ?? null, f, x, theme)

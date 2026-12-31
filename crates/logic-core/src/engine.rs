@@ -127,7 +127,7 @@ fn is_zero(v: &u64) -> bool {
 }
 
 /// One device of a capture from several devices.
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DeviceStatus {
     pub name: String,
@@ -146,6 +146,8 @@ pub struct DeviceStatus {
     pub step: f64,
     /// False while the offset only comes from when the samples arrived.
     pub aligned: bool,
+    /// Edges matched by the user: with one the offset is set, with two the drift as well.
+    pub matched: usize,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -209,11 +211,18 @@ struct Recorded {
     /// Offset set by the user, in samples of the clock device; replaces the one from `began`.
     offset: Option<f64>,
     ppm: f64,
+    /// Points matched by the user, as (own sample, clock device sample).
+    matched: Vec<(f64, f64)>,
 }
+
+/// More clock error than this between two devices is taken for a wrongly matched edge.
+const MAX_PPM: f64 = 1000.0;
+/// Least distance of two matched points in device samples, for a drift good to 50 ppm.
+const MIN_DRIFT_SPAN: f64 = 20_000.0;
 
 impl Recorded {
     fn new(name: String, capture: Arc<Capture>, status: Arc<Mutex<Status>>, ppm: f64) -> Recorded {
-        Recorded { name, raw: capture.clone(), capture, status, began: Arc::default(), offset: None, ppm }
+        Recorded { name, raw: capture.clone(), capture, status, began: Arc::default(), offset: None, ppm, matched: Vec::new() }
     }
 }
 
@@ -779,11 +788,90 @@ impl Engine {
                     start: p.at.offset,
                     step: p.at.step,
                     aligned: i == clock || r.offset.is_some(),
+                    matched: r.matched.len(),
                 })
                 .collect(),
             state,
             ..Status::default()
         }
+    }
+
+    /// Moves a device on the time axis: its first sample comes `offset` samples of the clock device
+    /// after the clock device's first one.
+    pub fn set_device_offset(&self, device: usize, offset: f64) -> Result<(), String> {
+        if !offset.is_finite() {
+            return Err("The offset isn't a number".into());
+        }
+        self.realign(device, |p, now| {
+            p.offset = Some(offset);
+            for m in &mut p.matched {
+                m.1 += offset - now;
+            }
+            Ok(())
+        })
+    }
+
+    /// Puts a device back to where its samples' arrival time places it, without drift.
+    pub fn reset_device_alignment(&self, device: usize) -> Result<(), String> {
+        self.realign(device, |p, _| {
+            (p.offset, p.ppm) = (None, 0.0);
+            p.matched.clear();
+            Ok(())
+        })
+    }
+
+    /// Moves `device` so that its edge at axis position `own` (on `own_channel`) falls on the edge at `other`
+    /// on another device. With `second`, the point matched before stays in place and the device's
+    /// clock is corrected instead.
+    pub fn match_edges(&self, own_channel: u8, own: u64, other_channel: u8, other: u64, second: bool) -> Result<(), String> {
+        let (device, other_device) = (split_channel(own_channel).0, split_channel(other_channel).0);
+        if device == other_device {
+            return Err("Choose edges on two different devices".into());
+        }
+        let (t, lead) = self.timeline_and_lead();
+        // An edge lies between the sample that shows it and the one before, so half a sample earlier.
+        let edge = |d: usize, pos: u64| t.part(d).and_then(|p| Some((p.at, p.at.sample_at(pos)? as f64 - 0.5)));
+        let ((_, n), (at, m)) = edge(device, own).zip(edge(other_device, other)).ok_or("There is no edge")?;
+        let target = at.exact(m) - lead;
+        let nominal = t.samplerate as f64 / t.part(device).map_or(1, |p| p.snap.meta.samplerate).max(1) as f64;
+        self.realign(device, |p, _| {
+            if !second {
+                p.offset = Some(target - n * nominal * (1.0 + p.ppm / 1e6));
+                p.matched = vec![(n, target)];
+                return Ok(());
+            }
+            let &(n1, target1) = p.matched.first().ok_or("Match a first edge before adding a second point")?;
+            if (n - n1).abs() < MIN_DRIFT_SPAN {
+                let ms = MIN_DRIFT_SPAN * nominal / t.samplerate as f64 * 1e3;
+                return Err(format!("The second point has to be at least {ms:.1} ms from the first"));
+            }
+            let step = (target - target1) / (n - n1);
+            let ppm = (step / nominal - 1.0) * 1e6;
+            if ppm.abs() > MAX_PPM {
+                return Err(format!("These edges would mean a clock error of {ppm:.0} ppm, so they are probably not the same event"));
+            }
+            (p.offset, p.ppm) = (Some(target1 - n1 * step), ppm);
+            p.matched = vec![(n1, target1), (n, target)];
+            Ok(())
+        })
+    }
+
+    /// Changes where a device lies; `change` also gets its present offset.
+    fn realign(&self, device: usize, change: impl FnOnce(&mut Recorded, f64) -> Result<(), String>) -> Result<(), String> {
+        if self.recording() {
+            return Err("Wait until the capture has ended".into());
+        }
+        let mut parts = self.parts.lock();
+        let rates: Vec<u64> = parts.iter().map(|p| p.capture.snapshot().meta.samplerate).collect();
+        let clock = clock_device(rates.iter().copied());
+        if device >= parts.len() || device == clock {
+            return Err("The device that sets the time axis can't be moved".into());
+        }
+        let now = self.offsets(&parts, clock, rates[clock])[device];
+        change(&mut parts[device], now)?;
+        // Everything read through the axis has moved, decoder results included.
+        self.decode_gen.fetch_add(1, Ordering::Relaxed);
+        Ok(())
     }
 
     /// Renames a device of the current capture.
@@ -2627,5 +2715,63 @@ $enddefinitions $end\n\
         assert_eq!(e.analog_stats(0, u64::MAX).iter().map(|s| s.channel).collect::<Vec<_>>(), [0, 1, 16, 17]);
         let mixed = DecoderConfig::I2c(crate::decoders::I2cConfig { scl: 1, sda: 66, ..Default::default() });
         assert!(diff::on_device(&mixed).is_err());
+    }
+
+    #[test]
+    fn matching_edges_recovers_offset_and_drift() {
+        let e = Engine::new();
+        e.start(together(vec![device(devices::demo::ID, "Fast", 20_000_000, 0.5), device(devices::demo::SECOND_ID, "Slow", 5_000_000, 0.5)])).unwrap();
+        assert!(e.set_device_offset(1, 0.0).unwrap_err().contains("ended"));
+        wait_done(&e, Duration::from_secs(10));
+        assert!(e.set_device_offset(0, 5.0).unwrap_err().contains("time axis"));
+        let slow = || e.status().devices[1].clone();
+        assert_eq!((slow().aligned, slow().matched), (false, 0));
+
+        // The same event on both: rising edges of D5 that end a long low phase, counted from a rough position.
+        let long_low = |ch: u8, from: u64| {
+            let t = e.timeline();
+            let mut p = from;
+            loop {
+                let a = t.next_change(ch, p).unwrap();
+                let b = t.next_change(ch, a).unwrap();
+                // D5 stays high for 4 ms once per 20 ms loop of the demo.
+                if t.level(ch, a) == Some(true) && b - a > 60_000 {
+                    return a;
+                }
+                p = a;
+            }
+        };
+        e.set_device_offset(1, 0.0).unwrap();
+        assert_eq!(slow().offset, 0.0);
+        let gen = e.status().decode_gen;
+        let near = |from: u64| (long_low(64 + 5, from), long_low(5, from));
+        let (own, other) = near(400_000);
+        e.match_edges(69, own, 5, other, false).unwrap();
+        assert!(e.status().decode_gen > gen);
+        let first = slow();
+        assert_eq!((first.aligned, first.matched, first.ppm), (true, 1, 0.0));
+        let t = e.timeline();
+        // It lies next to the other edge now.
+        let moved = t.next_change(69, other - 20).unwrap();
+        assert!(e.match_edges(69, moved, 7, other, true).unwrap_err().contains("at least 4.0 ms"));
+        assert!(e.match_edges(69, moved, 70, other, false).unwrap_err().contains("different"));
+        let (own2, other2) = near(e.status().lead + 8_000_000);
+        // Loops of 20 ms: an edge one loop off isn't the same event.
+        assert!(e.match_edges(69, own2, 5, long_low(5, other2), true).unwrap_err().contains("clock error"));
+        assert_eq!(slow(), first);
+        e.match_edges(69, own2, 5, other2, true).unwrap();
+        let both = slow();
+        assert_eq!(both.matched, 2);
+        assert!((both.ppm - devices::demo::SECOND_PPM).abs() < 1.5, "{} ppm", both.ppm);
+        // Everything in between lines up to within a sample of the slower device and one of the faster.
+        for i in 1..20 {
+            let (a, b) = near(e.status().lead + 400_000 * i);
+            assert!(a.abs_diff(b) <= 6, "{a} {b}");
+        }
+
+        e.set_device_offset(1, both.offset + 40.0).unwrap();
+        assert!((slow().offset - both.offset - 40.0).abs() < 1e-6 && slow().ppm == both.ppm);
+        e.reset_device_alignment(1).unwrap();
+        assert_eq!((slow().aligned, slow().matched, slow().ppm), (false, 0, 0.0));
     }
 }

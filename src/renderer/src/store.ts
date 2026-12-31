@@ -1,5 +1,5 @@
 import { useMemo } from 'react'
-import { channelDevice, channelIndexes, ownChannel, shortDeviceName, type MoreDevice } from './devices'
+import { channelDevice, channelIndexes, ownChannel, shortDeviceName, type Drift, type MoreDevice } from './devices'
 import { create } from 'zustand'
 import { MARKER_COLORS } from './markers'
 import {
@@ -74,6 +74,14 @@ export interface Hover {
   analogChannel?: number | null
   x: number
   y: number
+}
+
+export interface EdgePick {
+  /** The device being lined up. */
+  device: number
+  /** Whether the edges are the second point, which corrects the drift. */
+  second: boolean
+  first: { channel: number; sample: number } | null
 }
 
 export interface BusHover {
@@ -183,6 +191,10 @@ export interface State {
   deviceName: string
   /** Devices recorded together with the first one. */
   moreDevices: MoreDevice[]
+  /** Clock errors between devices measured by the user, kept for later captures. */
+  drift: Drift
+  /** Picking the same event on two devices in the waveform, to line them up. */
+  edgePick: EdgePick | null
   /** Ids of the devices the channel list belongs to; empty for an opened file. */
   channelDevices: string[]
   /** Remembered USB serial SUMP devices (auto-reconnected by VID/PID/serialNumber). */
@@ -269,6 +281,8 @@ export const useStore = create<State>(() => ({
   deviceConnected: true,
   deviceName: '',
   moreDevices: [],
+  drift: {},
+  edgePick: null,
   channelDevices: [],
   pairedSerialDevices: [],
   pairedSerialIssues: [],

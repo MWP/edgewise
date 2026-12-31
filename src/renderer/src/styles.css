@@ -5122,3 +5122,53 @@ input[type='checkbox'] {
     min-width: 56px;
   }
 }
+
+/* ---- lining up devices ---- */
+.field.align {
+  position: relative;
+}
+.align-popover {
+  width: 330px;
+}
+.align-popover .hint {
+  margin-bottom: 8px;
+}
+.align-device {
+  padding: 8px 0 10px;
+  border-top: 1px solid var(--border);
+}
+.align-head,
+.align-offset,
+.align-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.align-head {
+  justify-content: space-between;
+}
+.align-offset {
+  margin: 6px 0;
+}
+.align-offset input {
+  flex: 1;
+  min-width: 0;
+  text-align: center;
+}
+.align-offset input.bad {
+  border-color: var(--danger, #ff5577);
+}
+.edge-pick-hint {
+  position: absolute;
+  top: 44px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 20;
+  padding: 7px 12px;
+  border-radius: 8px;
+  background: var(--surface-popover);
+  border: 1px solid var(--accent-border);
+  box-shadow: var(--shadow-popover);
+  pointer-events: none;
+  white-space: nowrap;
+}

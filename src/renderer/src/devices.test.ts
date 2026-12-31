@@ -3,14 +3,19 @@ import {
   analogDevice,
   channelDevice,
   channelIndexes,
+  clockDevice,
   devicePart,
   deviceParts,
+  formatOffset,
+  knownDrift,
   moveChannel,
   moveRowKey,
   ownAnalog,
   ownChannel,
   ownView,
+  parseOffset,
   placementKey,
+  rememberDrift,
   shortDeviceName,
   slotMap,
   uniqueDeviceName
@@ -72,5 +77,25 @@ describe('choosing devices', () => {
 
   it('lists the channels of several devices', () => {
     expect(channelIndexes([2, 3])).toEqual([0, 1, 64, 65, 66])
+  })
+})
+
+describe('lining up devices', () => {
+  it('reads and shows offsets', () => {
+    expect(['1.25 ms', '-300us', '2', '+0,5 s', '−40 ns', 'x', '1 m'].map(parseOffset)).toEqual([
+      0.00125, -0.0003, 0.002, 0.5, expect.closeTo(-4e-8, 15), null, null
+    ])
+    expect([0.00125, -0.0003, 4e-8, 0, 3.7001234].map(formatOffset)).toEqual(['1.25 ms', '-300 µs', '40 ns', '0 ns', '3700.1234 ms'])
+    for (const s of [0.0037123, -5e-7]) expect(parseOffset(formatOffset(s))).toBeCloseTo(s, 12)
+  })
+
+  it('remembers drift for a pair of devices, whichever sets the axis', () => {
+    const drift = rememberDrift({}, 'b', 'a', 50)
+    expect(knownDrift(drift, 'b', 'a')).toBe(50)
+    expect(knownDrift(drift, 'a', 'b')).toBeCloseTo(-49.9975, 4)
+    expect(knownDrift(drift, 'c', 'a')).toBe(0)
+    expect(rememberDrift(drift, 'a', 'b', 7)).toEqual({ 'a|b': 7 })
+    expect(rememberDrift(drift, 'b', 'a', 0)).toEqual({})
+    expect([clockDevice([1, 5, 5]), clockDevice([4, 4])]).toEqual([1, 0])
   })
 })

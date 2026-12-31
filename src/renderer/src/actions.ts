@@ -2,13 +2,16 @@ import { bridge, engine } from './api'
 import { fmtCount, fmtRate, fmtTime } from './format'
 import {
   channelDevice,
+  clockDevice,
   DEVICE_CHANNELS,
   hasChannel,
+  knownDrift,
   MAX_DEVICES,
   moveChannel,
   moveRowKey,
   ownChannel,
   recordedCounts,
+  rememberDrift,
   shortDeviceName,
   slotMap,
   uniqueDeviceName,
@@ -139,6 +142,7 @@ export function restoreSettings(saved: Saved | null) {
       decoderPlacement: saved.decoderPlacement ?? 'below',
       reverseChannels: saved.reverseChannels ?? false,
       rowHeights: saved.rowHeights ?? {},
+      drift: saved.drift ?? {},
       autoLayout: saved.autoLayout ?? false
     })
   }
@@ -353,6 +357,62 @@ function listChosenChannels() {
   }
 }
 
+// ---- lining up devices ----
+
+/** Runs a change to where a device lies and takes over what comes of it. */
+async function realign(change: () => Promise<void>): Promise<boolean> {
+  try {
+    await change()
+  } catch (e) {
+    toast(String((e as Error).message ?? e))
+    return false
+  }
+  // The view stays put while the user moves a device under it.
+  set({ follow: false })
+  await pollStatus()
+  const { status, channelDevices } = get()
+  const clock = status.devices?.findIndex((d) => d.clock) ?? -1
+  // A capture from a file has no devices to remember this for.
+  if (status.devices && channelDevices.length === status.devices.length) {
+    let drift = get().drift
+    status.devices.forEach((d, i) => {
+      if (i !== clock) drift = rememberDrift(drift, channelDevices[i], channelDevices[clock], d.ppm)
+    })
+    set({ drift })
+  }
+  return true
+}
+
+export const setDeviceOffset = (device: number, offset: number) => realign(() => engine.setDeviceOffset(device, offset))
+export const resetAlignment = (device: number) => realign(() => engine.resetDeviceAlignment(device))
+
+/** Starts picking the same event on `device` and another one; clicks in the waveform do the rest. */
+export function pickEdges(device: number, second: boolean) {
+  set({ edgePick: { device, second, first: null } })
+}
+
+/** Takes the edge nearest to `sample` on the clicked channel, if one is within `reach`. */
+export async function pickEdge(channel: number, sample: number, reach: number) {
+  const pick = get().edgePick
+  if (!pick) return
+  const from = Math.max(0, Math.round(sample))
+  const near = (await Promise.all([engine.findEdge(channel, from + 1, false), engine.findEdge(channel, from, true)]))
+    .filter((e): e is number => e !== null && Math.abs(e - sample) <= reach)
+    .sort((a, b) => Math.abs(a - sample) - Math.abs(b - sample))[0]
+  if (get().edgePick !== pick) return
+  if (near === undefined) return toast('No edge there. Zoom in and click close to one')
+  const clicked = { channel, sample: near }
+  const own = channelDevice(channel) === pick.device
+  // Clicking on the same side again chooses another edge there.
+  if (!pick.first || (channelDevice(pick.first.channel) === pick.device) === own) {
+    set({ edgePick: { ...pick, first: clicked } })
+    return
+  }
+  const [a, b] = own ? [clicked, pick.first] : [pick.first, clicked]
+  const done = await realign(() => engine.matchEdges(a.channel, a.sample, b.channel, b.sample, pick.second))
+  set({ edgePick: done ? null : { ...pick, first: null } })
+}
+
 /** Records from this device; from only this one unless `keepOthers`. */
 export function selectDevice(id: string, keepOthers = false) {
   const other = get().moreDevices.find((m) => m.id === id)
@@ -422,6 +482,7 @@ export function resetSettings() {
     decoders: [],
     deviceName: '',
     moreDevices: [],
+    drift: {},
     decoderPlacement: 'below',
     reverseChannels: false,
     trackOrder: [],
@@ -821,6 +882,7 @@ export async function startCapture() {
   if (chosen.length !== count || chosen.some((c) => !c.device)) return
   listChosenChannels()
   const { channels, pulseTrigger } = get()
+  const clock = chosen[clockDevice(chosen.map((c) => c.samplerate))].id
   const starts: DeviceStart[] = chosen.map((c, slot) => ({
     deviceId: c.id,
     name: c.name,
@@ -832,11 +894,13 @@ export async function startCapture() {
     ...(pulseTrigger && channelDevice(pulseTrigger.channel) === slot
       ? { pulseTrigger: { ...pulseTrigger, channel: ownChannel(pulseTrigger.channel) } }
       : {}),
-    ...(c.device!.voltageThreshold ? { voltageThreshold: c.voltageThreshold } : {})
+    ...(c.device!.voltageThreshold ? { voltageThreshold: c.voltageThreshold } : {}),
+    ...(count > 1 ? { ppm: knownDrift(get().drift, c.id, clock) } : {})
   }))
   try {
     set({
       follow: true,
+      edgePick: null,
       overrunRetry: null,
       missingSamplerate: false,
       simMeta: null,
@@ -849,7 +913,7 @@ export async function startCapture() {
       contracts: resetContractEvaluationState(get().contracts),
       pipeline: resetPipelineReportState(get().pipeline)
     })
-    const { name: _name, ...first } = starts[0]
+    const { name: _name, ppm: _ppm, ...first } = starts[0]
     await engine.start({ ...first, pretrigger, pretriggerTime, ...(count > 1 ? { devices: starts } : {}) })
     await pollStatus()
   } catch (e) {
@@ -911,6 +975,7 @@ export async function clearCapture() {
     measurement: null,
     autoDetect: null,
     contracts: resetContractEvaluationState(get().contracts),
+    edgePick: null,
     pipeline: resetPipelineReportState(get().pipeline)
   })
   await pollStatus()
@@ -963,8 +1028,9 @@ function noteDeviceError(deviceId: string | null, message: string, samplerate: n
 
 /** Keeps the view and markers on the signals when the start of the time axis moves. */
 function shiftPositions(delta: number) {
-  const { view, markers, contracts } = get()
+  const { view, markers, contracts, edgePick: pick } = get()
   set({
+    edgePick: pick?.first ? { ...pick, first: { ...pick.first, sample: pick.first.sample + delta } } : pick,
     view: { ...view, start: view.start + delta },
     markers: markers.map((m) => ({ ...m, sample: m.sample + delta })),
     contracts: { ...contracts, bracket: null }
@@ -2421,6 +2487,7 @@ async function applyLoadedCapture(path: string, loaded: LoadedCapture) {
     set({
       channels,
       channelDevices: [],
+      edgePick: null,
       decoders: restoredDecoders,
       missingSamplerate,
       simMeta: null,
@@ -2453,6 +2520,7 @@ async function applyLoadedCapture(path: string, loaded: LoadedCapture) {
     set({
       channels: makeChannels(names.length, names),
       channelDevices: [],
+      edgePick: null,
       missingSamplerate,
       simMeta: sim ?? null,
       buses,

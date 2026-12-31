@@ -52,6 +52,7 @@ import { pairedSerialKey } from '../settings'
 import { channelTitle, DURATIONS, set, setTheme, useDeviceTags, useStore } from '../store'
 import type { ThemeMode } from '../theme'
 import type { PulseTrigger } from '../types'
+import { AlignMenu } from './AlignMenu'
 import { DevicePicker } from './DevicePicker'
 import { SerialConnectPopover } from './SerialConnectPopover'
 import { ThresholdOptions } from './ThresholdOptions'
@@ -230,6 +231,7 @@ export function TopBar() {
         )}
 
         <TriggerChip />
+        <AlignMenu mod={MOD.replace('+', '')} />
         <GlitchFilterChip busy={busy} />
         {missingSamplerate && status.samples > 0 && <SamplerateOverrideChip busy={busy} />}
       </div>

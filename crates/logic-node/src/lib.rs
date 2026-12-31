@@ -537,6 +537,24 @@ impl Engine {
         self.inner.set_external_decoder_busy(id, busy);
     }
 
+    /// Moves a device on the time axis; see the engine's `set_device_offset`.
+    #[napi]
+    pub fn set_device_offset(&self, device: u32, offset: f64) -> Result<()> {
+        self.inner.set_device_offset(device as usize, offset).map_err(err)
+    }
+
+    #[napi]
+    pub fn reset_device_alignment(&self, device: u32) -> Result<()> {
+        self.inner.reset_device_alignment(device as usize).map_err(err)
+    }
+
+    /// Moves the device of `own_channel` so that its edge falls on the one of another device.
+    #[napi]
+    pub fn match_edges(&self, own_channel: u32, own: f64, other_channel: u32, other: f64, second: bool) -> Result<()> {
+        let (Ok(a), Ok(b)) = (u8::try_from(own_channel), u8::try_from(other_channel)) else { return Err(err("No such channel")) };
+        self.inner.match_edges(a, own.max(0.0) as u64, b, other.max(0.0) as u64, second).map_err(err)
+    }
+
     #[napi]
     pub fn set_device_name(&self, device: u32, name: String) {
         self.inner.set_device_name(device as usize, &name);
