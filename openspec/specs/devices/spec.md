@@ -162,6 +162,40 @@ The system SHALL look for a `sigrok-cli` executable in this order: the directori
 - **WHEN** no `sigrok-cli` can be found or run
 - **THEN** the device list is unchanged and the reported status says it was not found and gives the download page
 
+### Requirement: Native Saleae Logic Pro 16 digital capture
+The system SHALL capture the 16 digital inputs of a Saleae Logic Pro 16 (21a9:1006, board revision 10) without other software, loading its USB controller firmware and FPGA bitstream from the firmware folder when needed. It SHALL import those files from Saleae Logic 2 only after the user agrees. It SHALL offer only the rates the USB link can carry, and SHALL record any set of channels that fits the link at the chosen rate. When no set is given, it SHALL record as many as fit, from channel 0 up. When the device reports that samples were lost, the capture SHALL end with an error. It SHALL refuse other board revisions with a message that names the revision.
+
+#### Scenario: First capture after power-up on USB 3
+- **WHEN** the firmware is imported and the user starts a capture at 125 MS/s
+- **THEN** Edgewise loads the firmware, finds the device again on its new USB bus and records all 16 channels
+
+#### Scenario: Rate too high for the link
+- **WHEN** the device turns out to be on USB 2 and the user has chosen 500 MS/s
+- **THEN** the capture fails with a message that gives the highest rate and suggests a USB 3 port
+
+#### Scenario: Computer too slow
+- **WHEN** the device's buffer overflows during a capture
+- **THEN** the capture ends with an error that says samples were lost, and the next capture works without replugging
+
+### Requirement: Saleae Logic Pro 16 analog capture
+The system SHALL let the user pick any inputs of a Logic Pro 16 to also record as analog, with an analog sample rate that is independent of the digital one. It SHALL also record analog without any digital channel. Analog SHALL take room on the USB link from digital: the system SHALL show how many digital channels fit next to the chosen inputs before the capture starts, and refuse combinations that don't fit. Analog and digital edges of the same input SHALL line up to within one sample of the slower side. Voltages SHALL be corrected with Saleae Logic 2's calibration for the connected device, matched by serial number and never copied. Without one the system SHALL use the nominal range and tell the user that voltages may be off.
+
+#### Scenario: Analog takes room from digital
+- **WHEN** one input is recorded as analog at 50 MS/s next to digital at 500 MS/s on USB 3
+- **THEN** the Channels menu says that up to 3 digital channels fit
+
+#### Scenario: Analog faster than digital
+- **WHEN** D0 and D4 are recorded at 1 MS/s with the same inputs as analog at 50 MS/s
+- **THEN** both are recorded at their own rates, and their edges line up to within 1 µs
+
+#### Scenario: Analog only
+- **WHEN** all digital channels are off and input 4 is on as analog at 50 MS/s
+- **THEN** the capture is timed at 50 MS/s, only the analog track is shown, the Sample rate control is disabled, and the Trigger menu offers only the analog input
+
+#### Scenario: No calibration
+- **WHEN** Logic 2 has no calibration for the connected device
+- **THEN** the capture finishes with voltages on the nominal scale, and a notice says they may be off by about 0.25 V
+
 ### Requirement: Native Sipeed SLogic analyzers
 Edgewise SHALL natively detect connected Sipeed SLogic Combo 8 (`359f:3000` and legacy `359f:0300`, 8ch up to 160 MHz) and SLogic16U3 (`359f:3031`, 16ch up to 800 MHz on USB 3.0) boards via `nusb` without requiring `sigrok-cli`. Captures SHALL configure the appropriate channel tier, stream bulk IN transfers cleanly with sample unpacking, and stop cleanly.
 

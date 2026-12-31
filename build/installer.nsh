@@ -1,6 +1,6 @@
 ; Edgewise Windows NSIS installer customization.
 ; Adds an opt-in checkbox page to install Windows WinUSB drivers (via libwdi)
-; strictly for Edgewise's supported logic analyzer VID:PIDs (FX2 & Saleae Logic 8).
+; strictly for Edgewise's supported logic analyzer VID:PIDs (FX2, Saleae Logic 8 & Logic Pro 16).
 
 !ifndef BUILD_UNINSTALLER
 Var WinUsbPage
@@ -26,7 +26,7 @@ Var InstallWinUsbDrivers
         Abort
       ${EndIf}
 
-      ${NSD_CreateLabel} 0u 0u 100% 34u "Edgewise uses Windows' built-in WinUSB driver to talk to supported Cypress FX2 (fx2lafw) and Saleae Logic 8 logic analyzers without Zadig. Only Edgewise's supported analyzer VID:PIDs are modified; boards already bound to WinUSB are skipped."
+      ${NSD_CreateLabel} 0u 0u 100% 34u "Edgewise uses Windows' built-in WinUSB driver to talk to supported Cypress FX2 (fx2lafw) and Saleae Logic 8 / Pro 16 logic analyzers without Zadig. Only Edgewise's supported analyzer VID:PIDs are modified; boards already bound to WinUSB are skipped."
       Pop $0
 
       ${NSD_CreateCheckbox} 0u 44u 100% 14u "&Install WinUSB drivers for supported logic analyzers (requires administrator approval)"

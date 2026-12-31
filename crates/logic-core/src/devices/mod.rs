@@ -15,6 +15,10 @@ pub mod slogic;
 #[cfg(feature = "hardware")]
 pub mod sump;
 #[cfg(feature = "hardware")]
+mod saleae_cal;
+#[cfg(feature = "hardware")]
+pub mod saleae_pro;
+#[cfg(feature = "hardware")]
 mod usb_stream;
 
 use crate::engine::DeviceStart;
@@ -466,6 +470,7 @@ pub(crate) fn missing_winusb_message(name: &str) -> String {
 #[cfg(feature = "hardware")]
 pub fn list(fw_dirs: &[PathBuf], sigrok: &[sigrok::SigrokDevice]) -> Vec<DeviceInfo> {
     let mut v = fx2lafw::scan(fw_dirs);
+    v.extend(saleae_pro::scan(fw_dirs));
     v.extend(saleae::scan(fw_dirs));
     v.extend(slogic::scan());
     v.extend(pico::scan());
@@ -487,6 +492,9 @@ pub fn open(id: &str, fw_dirs: &[PathBuf], sigrok: &[sigrok::SigrokDevice]) -> R
     }
     if id.starts_with("fx2:") {
         return Ok(Box::new(fx2lafw::Fx2::new(id, fw_dirs.to_vec())?));
+    }
+    if id.starts_with(saleae_pro::ID_PREFIX) {
+        return Ok(Box::new(saleae_pro::LogicPro16::new(id, fw_dirs.to_vec())?));
     }
     if id.starts_with("saleae:") {
         return Ok(Box::new(saleae::Saleae::new(id, fw_dirs.to_vec())?));

@@ -12,11 +12,12 @@ import {
 } from './winusb'
 
 describe('parseAnalyzerDeviceId', () => {
-  it('accepts all supported FX2 and Saleae Logic 8 ids', () => {
+  it('accepts all supported FX2 and Saleae ids', () => {
     expect(parseAnalyzerDeviceId('fx2:0925:3881:1a2b')).toEqual({ driver: 'fx2', vid: '0925', pid: '3881' })
     expect(parseAnalyzerDeviceId('fx2:1D50:608D:9')).toEqual({ driver: 'fx2', vid: '1d50', pid: '608d' })
     expect(parseAnalyzerDeviceId('saleae:21a9:1004:deadbeef')).toEqual({ driver: 'saleae', vid: '21a9', pid: '1004' })
-    expect(SUPPORTED_WINUSB_VID_PIDS.size).toBe(9)
+    expect(parseAnalyzerDeviceId('saleae:21a9:1006:0')).toEqual({ driver: 'saleae', vid: '21a9', pid: '1006' })
+    expect(SUPPORTED_WINUSB_VID_PIDS.size).toBe(10)
   })
 
   it('rejects unknown VID:PIDs, demo, sigrok, and malformed ids', () => {

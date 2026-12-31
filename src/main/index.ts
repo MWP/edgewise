@@ -69,7 +69,10 @@ function firmwareDirs(): string[] {
 let win: BrowserWindow | null = null
 
 /** Devices whose firmware is copied from Saleae Logic 2, by the start of its file name. */
-const SALEAE_MODELS = [{ prefix: 'saleae-logic8', name: 'Logic 8' }]
+const SALEAE_MODELS = [
+  { prefix: 'saleae-logic8', name: 'Logic 8' },
+  { prefix: 'saleae-logicpro16', name: 'Logic Pro 16' }
+]
 
 /**
  * Asks for a folder holding the missing firmware `file` and copies its `.fw` files
