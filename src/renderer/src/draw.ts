@@ -1,4 +1,4 @@
-import { fmtTick, fmtTime, niceStep } from './format'
+import { fmtTick, fmtTime, fmtVolt, niceStep } from './format'
 import { RULER_H, type Row } from './layout'
 import { markerRulerTag, resolveMarkerRange } from './markers'
 import type { ContractBracket, View } from './store'
@@ -845,12 +845,6 @@ function drawBusTrack(
     }
   }
   ctx.restore()
-}
-
-function fmtVolt(v: number, unit: string): string {
-  const abs = Math.abs(v)
-  if (unit === 'V' && abs > 0 && abs < 0.1) return `${(v * 1000).toFixed(0)} mV`
-  return `${v.toFixed(abs >= 10 ? 1 : 2)} ${unit}`
 }
 
 function drawAnalogTrack(

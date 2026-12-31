@@ -21,6 +21,7 @@ declare module '@edgewise-wasm' {
     measure(channel: number, sample: number): string
     findEdge(channel: number, from: number, forward: boolean): number | undefined
     burstAt(channel: number, sample: number, max_gap: number, tolerance: number): string
+    analogStats(start: number, end: number): string
     channelStats(start: number, end: number): string
     autoDetect(): string
     autoDetectWithNames(channel_names_json: string): string

@@ -73,3 +73,9 @@ export function niceStep(x: number): number {
   const m = x / p
   return (m <= 1 ? 1 : m <= 2 ? 2 : m <= 5 ? 5 : 10) * p
 }
+
+export function fmtVolt(v: number, unit: string): string {
+  const abs = Math.abs(v)
+  if (unit === 'V' && abs > 0 && abs < 0.1) return `${(v * 1000).toFixed(0)} mV`
+  return `${v.toFixed(abs >= 10 ? 1 : 2)} ${unit}`
+}

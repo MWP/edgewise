@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **Analog stats**: The Inspector's Stats tab now shows minimum, maximum, peak-to-peak, mean, RMS, AC RMS, frequency, period and duty cycle for analog channels, for the whole capture or between two markers.
+
 ## v1.0.0-beta.11 — Native OLS/SUMP Serial Driver & Smooth Serial Device Discovery
 
 Adds first-class, zero-dependency, clean-room MIT native support for **OpenBench Logic Sniffer (OLS) / SUMP-compatible serial logic analyzers** (including **JTAGulator** in Logic Analyzer / `PropSUMP` mode, OpenBench Logic Sniffer, Bus Pirate SUMP mode, and generic SUMP clones), zero-click OLS auto-detection, pair-once USB serial auto-reconnect, and Device menu serial discovery across Desktop and CLI (refs `#245`).

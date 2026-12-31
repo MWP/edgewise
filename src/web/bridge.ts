@@ -180,6 +180,8 @@ export async function installWebBridge(): Promise<void> {
         return wasm.findEdge(Number(args[0]), Number(args[1]), Boolean(args[2])) ?? null
       case 'burstAt':
         return parseJson(wasm.burstAt(Number(args[0]), Number(args[1]), Number(args[2]), Number(args[3])))
+      case 'analogStats':
+        return parseJson(wasm.analogStats(Number(args[0]), Number(args[1])))
       case 'channelStats':
         return parseJson(wasm.channelStats(Number(args[0]), Number(args[1])))
       case 'autoDetect':

@@ -5,7 +5,7 @@
 
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 pub const MAX_ANALOG_CHANNELS: usize = 16;
 const CHUNK_BITS: u32 = 16;
@@ -63,11 +63,42 @@ fn raw_minmax(data: &[f32], a: usize, b: usize) -> Option<MinMax> {
     any.then_some(MinMax { min, max })
 }
 
+/// Sums over the finite samples of a range, for averages.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Sums {
+    pub count: u64,
+    pub sum: f64,
+    pub squares: f64,
+}
+
+impl Sums {
+    fn of(data: &[f32]) -> Self {
+        let mut s = Sums::default();
+        for &v in data {
+            if v.is_finite() {
+                let v = v as f64;
+                s.count += 1;
+                s.sum += v;
+                s.squares += v * v;
+            }
+        }
+        s
+    }
+
+    fn add(&mut self, o: Sums) {
+        self.count += o.count;
+        self.sum += o.sum;
+        self.squares += o.squares;
+    }
+}
+
 #[derive(Clone)]
 struct AnalogChunk {
     data: Vec<f32>,
     levels: [Vec<MinMax>; LEVELS],
     valid: [Vec<bool>; LEVELS],
+    /// Filled on first use, and only once the chunk is full and so never changes.
+    sums: OnceLock<Sums>,
 }
 
 impl AnalogChunk {
@@ -76,6 +107,7 @@ impl AnalogChunk {
             data: Vec::with_capacity(ANALOG_CHUNK),
             levels: std::array::from_fn(|_| Vec::new()),
             valid: std::array::from_fn(|_| Vec::new()),
+            sums: OnceLock::new(),
         }
     }
 
@@ -161,6 +193,41 @@ impl AnalogChunk {
             l += 1;
         }
         l
+    }
+
+    fn sums(&self, a: usize, b: usize) -> Sums {
+        if b - a == ANALOG_CHUNK {
+            *self.sums.get_or_init(|| Sums::of(&self.data))
+        } else {
+            Sums::of(&self.data[a..b])
+        }
+    }
+
+    /// First sample in `[a, b)` above (or below) `level`, skipping blocks that have none.
+    fn find(&self, a: usize, b: usize, level: f32, above: bool) -> Option<usize> {
+        let mut pos = a;
+        while pos < b {
+            let mut l = Self::best_level_fwd(pos, b);
+            while l > 0 {
+                let idx = pos >> (FAN_BITS as usize * l);
+                let mm = self.levels[l - 1][idx];
+                if !self.valid[l - 1][idx] || if above { mm.max <= level } else { mm.min >= level } {
+                    break;
+                }
+                l -= 1;
+            }
+            if l > 0 {
+                pos += Self::span(l);
+                continue;
+            }
+            let end = (((pos >> FAN_BITS) + 1) << FAN_BITS).min(b);
+            let hit = |v: &f32| v.is_finite() && if above { *v > level } else { *v < level };
+            if let Some(i) = self.data[pos..end].iter().position(hit) {
+                return Some(pos + i);
+            }
+            pos = end;
+        }
+        None
     }
 
     fn summary(&self, a: usize, b: usize) -> Option<MinMax> {
@@ -412,6 +479,38 @@ impl AnalogSnapshot {
         let c = self.channels.get(ch)?;
         let mm = c.summary(start, end)?;
         Some((mm.min, mm.max))
+    }
+
+    /// Sums over `[start, end)`. Those of full chunks are kept for the next call.
+    pub fn sums(&self, ch: usize, start: u64, end: u64) -> Sums {
+        let mut out = Sums::default();
+        self.each_chunk(ch, start, end, |chunk, _, a, b| {
+            out.add(chunk.sums(a, b));
+            None::<()>
+        });
+        out
+    }
+
+    /// First sample in `[start, end)` above (or below) `level`.
+    pub fn find_level(&self, ch: usize, start: u64, end: u64, level: f32, above: bool) -> Option<u64> {
+        self.each_chunk(ch, start, end, |chunk, base, a, b| chunk.find(a, b, level, above).map(|i| base + i as u64))
+    }
+
+    /// Calls `f(chunk, position of its first sample, from, to)` for the chunks in a range until it returns something.
+    fn each_chunk<T>(&self, ch: usize, start: u64, end: u64, mut f: impl FnMut(&AnalogChunk, u64, usize, usize) -> Option<T>) -> Option<T> {
+        let c = self.channels.get(ch)?;
+        let end = end.min(c.len);
+        let mut pos = start;
+        while pos < end {
+            let chunk = &c.chunks[(pos >> CHUNK_BITS) as usize];
+            let base = pos >> CHUNK_BITS << CHUNK_BITS;
+            let to = ((end - base) as usize).min(ANALOG_CHUNK);
+            if let Some(found) = f(chunk, base, (pos - base) as usize, to) {
+                return Some(found);
+            }
+            pos = base + to as u64;
+        }
+        None
     }
 
     pub fn samples(&self, ch: usize, start: u64, count: u64) -> Vec<f32> {
