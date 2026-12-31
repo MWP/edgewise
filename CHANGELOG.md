@@ -3,6 +3,7 @@
 ## Unreleased
 
 - **Hover tooltip**: The voltage, pulse and cursor time under the pointer now stay right when you zoom, pan or scroll without moving the mouse.
+- **Channel heights**: Drag the bottom edge of a digital or analog channel's label to make it taller or shorter; double-click the edge to reset it. Heights are remembered between launches, and the track layout menu can reset them all.
 
 ## v1.0.0-beta.11 — Native OLS/SUMP Serial Driver & Smooth Serial Device Discovery
 

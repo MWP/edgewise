@@ -12,9 +12,11 @@ import {
   panBy,
   reopenSimPicker,
   reorderTrack,
+  resetRowHeights,
   resetTrackOrder,
   setDecoderPlacement,
   setReverseChannels,
+  setRowHeight,
   showAllChannels,
   updateAnalogChannel,
   updateBus,
@@ -24,7 +26,7 @@ import {
 } from '../actions'
 import { annKey, drawFrame, type Burst, type Frame, type Highlight, type Marquee } from '../draw'
 import { fmtFreq, fmtTime } from '../format'
-import { ANALOG_H, BUS_H, CH_H, layoutRows, rowTrackKey, RULER_H, type Row } from '../layout'
+import { heightKey, layoutRows, rowTrackKey, RULER_H, type Row } from '../layout'
 import { getPrimaryMarkerSample } from '../markers'
 import { get, PALETTE, set, useStore, type Hover } from '../store'
 import type { AnalogChannel, Annotation, BusFormat, BusSpan, BusTrack, Channel, ScalarStateSpan, TriggerCondition } from '../types'
@@ -83,9 +85,10 @@ export function Waveform() {
   const decoderPlacement = useStore((s) => s.decoderPlacement)
   const reverseChannels = useStore((s) => s.reverseChannels)
   const trackOrder = useStore((s) => s.trackOrder)
+  const rowHeights = useStore((s) => s.rowHeights)
   const rows = useMemo(
-    () => layoutRows(channels, decoders, { decoderPlacement, reverseChannels, trackOrder, buses, analogChannels }),
-    [channels, analogChannels, decoders, buses, decoderPlacement, reverseChannels, trackOrder]
+    () => layoutRows(channels, decoders, { decoderPlacement, reverseChannels, trackOrder, buses, analogChannels, rowHeights }),
+    [channels, analogChannels, decoders, buses, decoderPlacement, reverseChannels, trackOrder, rowHeights]
   )
   const totalH = (rows.at(-1)?.y ?? 0) + (rows.at(-1)?.h ?? 0)
 
@@ -951,7 +954,9 @@ export function Waveform() {
                 key={key}
                 trackKey={key}
                 ch={r.ch}
+                resizeKey={heightKey(r)!}
                 top={r.y}
+                height={r.h}
                 scopeTip={simMeta?.channels[r.ch.index]?.fullName}
                 hasFourState={Boolean(simMeta?.channels[r.ch.index]?.hasFourState)}
                 isDragging={dragKey === key}
@@ -967,6 +972,7 @@ export function Waveform() {
                 trackKey={key}
                 bus={r.bus}
                 top={r.y}
+                height={r.h}
                 isDragging={dragKey === key}
                 dropPos={dropPos}
                 onDragStart={beginDrag}
@@ -979,7 +985,9 @@ export function Waveform() {
                 key={key}
                 trackKey={key}
                 analog={r.analog}
+                resizeKey={heightKey(r)!}
                 top={r.y}
+                height={r.h}
                 isDragging={dragKey === key}
                 dropPos={dropPos}
                 onDragStart={beginDrag}
@@ -1052,10 +1060,15 @@ export function Waveform() {
             </div>
           </div>
           <div className="layout-foot">
-            <span className="muted">Drag any channel or decoder row in the gutter to reorder.</span>
+            <span className="muted">Drag any channel or decoder row in the gutter to reorder. Drag the bottom edge of a channel to resize it.</span>
             {trackOrder.length > 0 && (
               <button className="link" onClick={resetTrackOrder}>
                 Reset order
+              </button>
+            )}
+            {Object.keys(rowHeights).length > 0 && (
+              <button className="link" onClick={resetRowHeights}>
+                Reset heights
               </button>
             )}
           </div>
@@ -1087,6 +1100,33 @@ export function Waveform() {
   )
 }
 
+/** The bottom edge of a channel's label: drag to change its height, double-click for the default. */
+function ResizeHandle({ rowKey, height }: { rowKey: string; height: number }) {
+  const from = useRef<{ y: number; height: number } | null>(null)
+  return (
+    <div
+      className="row-resize"
+      title="Drag to resize · Double-click to reset"
+      // Labels are draggable for reordering; this keeps such a drag from starting here.
+      onMouseDown={(e) => e.preventDefault()}
+      onPointerDown={(e) => {
+        if (e.button !== 0) return
+        e.currentTarget.setPointerCapture(e.pointerId)
+        from.current = { y: e.clientY, height }
+      }}
+      onPointerMove={(e) => {
+        const f = from.current
+        if (f && e.clientY !== f.y) setRowHeight(rowKey, f.height + e.clientY - f.y)
+      }}
+      onLostPointerCapture={() => (from.current = null)}
+      onDoubleClick={(e) => {
+        e.stopPropagation()
+        setRowHeight(rowKey, null)
+      }}
+    />
+  )
+}
+
 const BUS_FORMATS: { value: BusFormat; label: string }[] = [
   { value: 'hex', label: 'Hex' },
   { value: 'dec', label: 'Dec' },
@@ -1099,6 +1139,7 @@ const BusLabel = memo(function BusLabel({
   trackKey,
   bus,
   top,
+  height,
   isDragging,
   dropPos,
   onDragStart,
@@ -1109,6 +1150,7 @@ const BusLabel = memo(function BusLabel({
   trackKey: string
   bus: BusTrack
   top: number
+  height: number
   isDragging: boolean
   dropPos: 'none' | 'before' | 'after'
   onDragStart: (key: string, e: React.DragEvent) => void
@@ -1127,7 +1169,7 @@ const BusLabel = memo(function BusLabel({
       data-track-key={trackKey}
       data-bus-id={bus.id}
       className={`bus-label ${isDragging ? 'dragging' : ''} ${dropPos === 'before' ? 'drop-target' : dropPos === 'after' ? 'drop-target-after' : ''}`}
-      style={{ top, height: BUS_H }}
+      style={{ top, height }}
       draggable
       onDragStart={(e) => onDragStart(trackKey, e)}
       onDragOver={(e) => onDragOver(trackKey, e)}
@@ -1170,7 +1212,9 @@ const ANALOG_COLORS = ['#38bdf8', '#c084fc', '#4ade80', '#fb923c', '#f472b6', '#
 const AnalogLabel = memo(function AnalogLabel({
   trackKey,
   analog,
+  resizeKey,
   top,
+  height,
   isDragging,
   dropPos,
   onDragStart,
@@ -1180,7 +1224,9 @@ const AnalogLabel = memo(function AnalogLabel({
 }: {
   trackKey: string
   analog: AnalogChannel
+  resizeKey: string
   top: number
+  height: number
   isDragging: boolean
   dropPos: 'none' | 'before' | 'after'
   onDragStart: (key: string, e: React.DragEvent) => void
@@ -1202,7 +1248,7 @@ const AnalogLabel = memo(function AnalogLabel({
       data-track-key={trackKey}
       data-analog-index={analog.index}
       className={`analog-label ${isDragging ? 'dragging' : ''} ${dropPos === 'before' ? 'drop-target' : dropPos === 'after' ? 'drop-target-after' : ''}`}
-      style={{ top, height: ANALOG_H }}
+      style={{ top, height }}
       draggable
       onDragStart={(e) => onDragStart(trackKey, e)}
       onDragOver={(e) => onDragOver(trackKey, e)}
@@ -1224,6 +1270,7 @@ const AnalogLabel = memo(function AnalogLabel({
       >
         <EyeOff size={12} />
       </button>
+      <ResizeHandle rowKey={resizeKey} height={height} />
     </div>
   )
 })
@@ -1231,7 +1278,9 @@ const AnalogLabel = memo(function AnalogLabel({
 const ChannelLabel = memo(function ChannelLabel({
   trackKey,
   ch,
+  resizeKey,
   top,
+  height,
   scopeTip,
   hasFourState,
   isDragging,
@@ -1243,7 +1292,9 @@ const ChannelLabel = memo(function ChannelLabel({
 }: {
   trackKey: string
   ch: Channel
+  resizeKey: string
   top: number
+  height: number
   scopeTip?: string
   hasFourState?: boolean
   isDragging: boolean
@@ -1268,7 +1319,7 @@ const ChannelLabel = memo(function ChannelLabel({
     <div
       data-track-key={trackKey}
       className={`ch-label ${isDragging ? 'dragging' : ''} ${dropPos === 'before' ? 'drop-target' : dropPos === 'after' ? 'drop-target-after' : ''}`}
-      style={{ top, height: CH_H }}
+      style={{ top, height }}
       draggable={!editing}
       onDragStart={(e) => onDragStart(trackKey, e)}
       onDragOver={(e) => onDragOver(trackKey, e)}
@@ -1324,6 +1375,7 @@ const ChannelLabel = memo(function ChannelLabel({
           <EyeOff size={13} />
         </button>
       </span>
+      <ResizeHandle rowKey={resizeKey} height={height} />
       {tip && (
         <div className="trig-tip" role="tooltip" style={tip}>
           {hint.map((line) => (

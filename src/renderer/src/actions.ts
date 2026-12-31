@@ -1,6 +1,6 @@
 import { bridge, engine } from './api'
 import { fmtCount, fmtRate, fmtTime } from './format'
-import { layoutRows, rowTrackKey } from './layout'
+import { clampRowHeight, layoutRows, rowTrackKey } from './layout'
 import { colorForBadge, getPrimaryMarkerSample, nextMarkerBadge, resolveMarkerRange } from './markers'
 import { getDecoderSegmentRule } from './packets'
 import {
@@ -118,7 +118,8 @@ export function restoreSettings(saved: Saved | null) {
       pretriggerTime: saved.pretriggerTime,
       ...(saved.voltageThreshold !== undefined ? { voltageThreshold: saved.voltageThreshold } : {}),
       decoderPlacement: saved.decoderPlacement ?? 'below',
-      reverseChannels: saved.reverseChannels ?? false
+      reverseChannels: saved.reverseChannels ?? false,
+      rowHeights: saved.rowHeights ?? {}
     })
   }
 }
@@ -247,6 +248,7 @@ export function resetSettings() {
     decoderPlacement: 'below',
     reverseChannels: false,
     trackOrder: [],
+    rowHeights: {},
     segmentRules: [],
     table,
     contracts,
@@ -996,6 +998,21 @@ export function toggleReverseChannels() {
 
 export function resetTrackOrder() {
   set({ trackOrder: [] })
+}
+
+/** Sets the height of the row with this `heightKey`; `null` puts the default back. */
+export function setRowHeight(key: string, height: number | null) {
+  const { [key]: current, ...rest } = get().rowHeights
+  if (height === null) {
+    if (current !== undefined) set({ rowHeights: rest })
+    return
+  }
+  const h = clampRowHeight(key, height)
+  if (h !== current) set({ rowHeights: { ...rest, [key]: h } })
+}
+
+export function resetRowHeights() {
+  set({ rowHeights: {} })
 }
 
 /**

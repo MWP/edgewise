@@ -1,4 +1,5 @@
 import { DECODER_DEFAULTS, decoderChannels, sameFx2Model } from './actions'
+import { clampRowHeight, isHeightKey } from './layout'
 import { DURATIONS, makeChannels, type DecoderPlacement, type State } from './store'
 import { isStackedConfig, type Channel, type DecoderConfig, type DeviceInfo, type PairedSerialDevice, type TriggerCondition } from './types'
 
@@ -35,6 +36,8 @@ export interface Saved {
   reverseChannels?: boolean
   /** Optional custom interleaved track order (`c:<ch>` and `d:<decoderIdx>:<row>`). */
   trackOrder?: string[]
+  /** Optional row heights in pixels set by the user (omitted when none). */
+  rowHeights?: Record<string, number>
   decoders: SavedDecoder[]
 }
 
@@ -78,7 +81,7 @@ export function clampThreshold(v: number, min: number, max: number, step = 0.1):
 
 export function toSaved(
   s: Pick<State, 'deviceId' | 'samplerate' | 'duration' | 'pretrigger' | 'pretriggerTime' | 'channels' | 'decoders'> &
-    Partial<Pick<State, 'decoderPlacement' | 'reverseChannels' | 'trackOrder' | 'voltageThreshold'>>
+    Partial<Pick<State, 'decoderPlacement' | 'reverseChannels' | 'trackOrder' | 'voltageThreshold' | 'rowHeights'>>
 ): Saved {
   // Store channels indexed by hardware index for backward compatibility with v1 settings.
   const byIndex: (SavedChannel | null)[] = Array.from({ length: s.channels.length }, () => null)
@@ -118,6 +121,7 @@ export function toSaved(
     ...(s.decoderPlacement === 'above' ? { decoderPlacement: 'above' as const } : {}),
     ...(s.reverseChannels ? { reverseChannels: true } : {}),
     ...(savedTrackOrder.length > 0 ? { trackOrder: savedTrackOrder } : {}),
+    ...(s.rowHeights && Object.keys(s.rowHeights).length > 0 ? { rowHeights: s.rowHeights } : {}),
     decoders: s.decoders.map(({ config, visible }) => {
       if (isStackedConfig(config)) {
         const parentIndex = decIdToIdx.get(config.parentId)
@@ -218,6 +222,7 @@ export function parseSaved(text: string | null): Saved | null {
     decoderPlacement,
     reverseChannels,
     trackOrder,
+    rowHeights,
     decoders
   } = v
   const parsedOrder =
@@ -234,6 +239,11 @@ export function parseSaved(text: string | null): Saved | null {
     typeof voltageThreshold === 'number' && Number.isFinite(voltageThreshold) && voltageThreshold >= 0 && voltageThreshold <= 6
       ? roundTenth(voltageThreshold)
       : undefined
+  const parsedHeights = isObj(rowHeights)
+    ? Object.entries(rowHeights)
+        .filter((e): e is [string, number] => isHeightKey(e[0]) && typeof e[1] === 'number' && Number.isFinite(e[1]))
+        .map(([k, h]) => [k, clampRowHeight(k, h)] as const)
+    : []
   return {
     version: 1,
     deviceId: typeof deviceId === 'string' ? deviceId : null,
@@ -250,6 +260,7 @@ export function parseSaved(text: string | null): Saved | null {
     ...(parsedPlacement ? { decoderPlacement: parsedPlacement } : {}),
     ...(parsedReverse ? { reverseChannels: parsedReverse } : {}),
     ...(parsedTrackOrder && parsedTrackOrder.length > 0 ? { trackOrder: parsedTrackOrder } : {}),
+    ...(parsedHeights.length > 0 ? { rowHeights: Object.fromEntries(parsedHeights) } : {}),
     decoders: Array.isArray(decoders) ? decoders.map(parseDecoder).filter((d): d is SavedDecoder => d !== null) : []
   }
 }

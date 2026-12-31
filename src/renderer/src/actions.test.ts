@@ -77,7 +77,9 @@ import {
   reorderTrack,
   resetSettings,
   resetSigrokInitForTests,
+  resetRowHeights,
   resetTrackOrder,
+  setRowHeight,
   restoreSettings,
   runAutoDetect,
   sameFx2Model,
@@ -705,6 +707,24 @@ describe('marquee zoom, keyboard paging and jump to trigger', () => {
     expect(useStore.getState().follow).toBe(false)
     const v = useStore.getState().view
     expect(v.start + 500 * v.spp).toBeCloseTo(25_000)
+  })
+})
+
+describe('row heights', () => {
+  it('sets, limits, remembers and resets them', () => {
+    setRowHeight('ch:0', 120.4)
+    setRowHeight('an:A0', 5)
+    expect(useStore.getState().rowHeights).toEqual({ 'ch:0': 120, 'an:A0': 44 })
+
+    const saved = toSaved(useStore.getState())
+    useStore.setState(useStore.getInitialState(), true)
+    restoreSettings(saved)
+    expect(useStore.getState().rowHeights).toEqual({ 'ch:0': 120, 'an:A0': 44 })
+
+    setRowHeight('ch:0', null)
+    expect(useStore.getState().rowHeights).toEqual({ 'an:A0': 44 })
+    resetRowHeights()
+    expect(toSaved(useStore.getState()).rowHeights).toBeUndefined()
   })
 })
 
