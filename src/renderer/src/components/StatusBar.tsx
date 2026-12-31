@@ -28,6 +28,12 @@ export function StatusBar() {
           <span className="mono">{fmtTime(perDiv)} / div</span>
         </>
       )}
+      {Boolean(s.frames) && (s.state === 'running' || s.state === 'waiting') && (
+        <>
+          <span className="sep" />
+          <span className="mono">capture {s.frames}</span>
+        </>
+      )}
       {s.glitchFilter > 0 && (
         <>
           <span className="sep" />

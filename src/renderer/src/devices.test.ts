@@ -52,6 +52,7 @@ describe('choosing devices', () => {
   it('makes short, unique names', () => {
     expect(shortDeviceName('Demo device')).toBe('Demo')
     expect(shortDeviceName('Demo device 2')).toBe('Demo 2')
+    expect(shortDeviceName('Demo oscilloscope')).toBe('Demo scope')
     expect(shortDeviceName('Demo device', ['Demo'])).toBe('Demo 2')
     expect(shortDeviceName('Device')).toBe('Device')
     expect(uniqueDeviceName('  A  very long name indeed ', [])).toBe('A very long name')

@@ -1,15 +1,18 @@
 import { useEffect, useRef, useState } from 'react'
-import { chosenDevices, setAnalogChannels, setDeviceOption, setDigitalChannels, type ChosenDevice } from '../actions'
-import { digitalLimit, fmtChannels } from '../analog'
+import { chosenDevices, setAnalogChannels, setDeviceOption, setDigitalChannels, setScopeChannel, type ChosenDevice } from '../actions'
+import { COUPLINGS, PROBES, digitalLimit, fmtChannels, fmtRange } from '../analog'
 import { joinChannel } from '../devices'
 import { fmtRate } from '../format'
 import { useStore } from '../store'
-import type { AnalogSettings, DeviceInfo } from '../types'
+import type { AnalogSettings, Coupling, DeviceInfo, ScopeSpec } from '../types'
 
 const fmtAnalogRate = (rate: number) => (rate === 0 ? 'Same as digital' : fmtRate(rate))
 
-function analogSummary({ channels, samplerate }: AnalogSettings): string {
+const COUPLING_LABEL: Record<Coupling, string> = { dc: 'DC', ac: 'AC', gnd: 'GND' }
+
+function analogSummary({ channels, samplerate, scope }: AnalogSettings): string {
   if (channels.length === 0) return 'Off'
+  if (scope && channels.length <= 2) return channels.map((c) => `A${c} ${fmtRange(scope[c])}`).join(' · ')
   const inputs = `A${fmtChannels(channels).replace(/, /g, ', A')}`
   return (inputs.length > 12 ? `${channels.length} inputs` : inputs) + (samplerate ? ` · ${fmtRate(samplerate)}` : '')
 }
@@ -22,6 +25,43 @@ function summary({ digital, analog }: ChosenDevice): string {
 }
 
 const offersChoice = (dev: DeviceInfo | undefined) => Boolean(dev?.analog || dev?.digitalLimits)
+
+/** Range, coupling and probe of the inputs being recorded. */
+function ScopeRows({ slot, spec, names, analog }: { slot: number; spec: ScopeSpec; names: string[]; analog: AnalogSettings }) {
+  return (
+    <>
+      {analog.channels.map((i) => {
+        const c = analog.scope![i]
+        return (
+          <div key={i} className="scope-row" title={names[i]}>
+            <span>A{i}</span>
+            <select aria-label={`A${i} volts per division`} value={c.rangeMv} onChange={(e) => setScopeChannel(slot, i, { rangeMv: Number(e.target.value) })}>
+              {spec.rangesMv.map((r) => (
+                <option key={r} value={r}>
+                  {fmtRange(c, r)}/div
+                </option>
+              ))}
+            </select>
+            <select aria-label={`A${i} coupling`} value={c.coupling} onChange={(e) => setScopeChannel(slot, i, { coupling: e.target.value as Coupling })}>
+              {COUPLINGS.map((k) => (
+                <option key={k} value={k}>
+                  {COUPLING_LABEL[k]}
+                </option>
+              ))}
+            </select>
+            <select aria-label={`A${i} probe`} value={c.probe} onChange={(e) => setScopeChannel(slot, i, { probe: Number(e.target.value) })}>
+              {PROBES.map((p) => (
+                <option key={p} value={p}>
+                  ×{p}
+                </option>
+              ))}
+            </select>
+          </div>
+        )
+      })}
+    </>
+  )
+}
 
 /** Which inputs to record, as digital and as analog, and how fast the analog ones. */
 function ChannelsForm({ slot, chosen: { device, digital, analog, samplerate, rate, problem } }: { slot: number; chosen: ChosenDevice }) {
@@ -85,7 +125,8 @@ function ChannelsForm({ slot, chosen: { device, digital, analog, samplerate, rat
               </label>
             ))}
           </div>
-          <label className="analog-rate">
+          {spec.scope && analog.scope && <ScopeRows slot={slot} spec={spec.scope} names={spec.channels} analog={analog} />}
+          {spec.samplerates.length > 1 && <label className="analog-rate">
             Analog rate
             <select
               aria-label="Analog sample rate"
@@ -99,10 +140,10 @@ function ChannelsForm({ slot, chosen: { device, digital, analog, samplerate, rat
                 </option>
               ))}
             </select>
-          </label>
+          </label>}
         </>
       )}
-      {digital && <div className={`chan-effect ${problem ? 'invalid' : ''}`}>{effect}.</div>}
+      {(digital || problem) && <div className={`chan-effect ${problem ? 'invalid' : ''}`}>{effect}.</div>}
     </div>
   )
 }
@@ -133,7 +174,7 @@ export function ChannelsChip({ busy }: { busy: boolean }) {
   if (several || !c || !offersChoice(c.device)) return null
   return (
     <div className="field channels" ref={ref}>
-      <span className="field-label">{c.digital ? 'Channels' : 'Analog'}</span>
+      <span className="field-label">{c.digital ? 'Channels' : c.analog?.scope ? 'Volts / div' : 'Analog'}</span>
       <button
         className={`chip ${c.problem ? 'invalid' : ''}`}
         data-testid="channels-chip"

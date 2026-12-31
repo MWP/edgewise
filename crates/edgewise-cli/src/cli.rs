@@ -83,6 +83,12 @@ pub struct CaptureArgs {
     #[arg(long = "analog-trigger", value_name = "SPEC")]
     pub analog_trigger: Vec<String>,
 
+    /// Range, coupling and probe of an oscilloscope input: <input>[:<volts per division>][:<ac|dc|gnd>][:x<probe>],
+    /// e.g. A0:500mV:ac:x10. The range counts at the tip of the probe. Repeat it for more inputs;
+    /// with several devices: 2/A0:500mV
+    #[arg(long = "input", value_name = "SPEC")]
+    pub input: Vec<String>,
+
     /// Maximum wait time for trigger + capture completion (e.g. 15s)
     #[arg(long)]
     pub timeout: Option<String>,

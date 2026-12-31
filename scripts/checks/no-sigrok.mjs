@@ -11,6 +11,6 @@ export default async ({ page, shot }) => {
   const ids = await device.locator('option').evaluateAll((os) => os.map((o) => o.value))
   console.log('devices', JSON.stringify(ids))
   await shot('no-sigrok')
-  if (ids.slice(-2).join() !== 'demo,demo-2' || ids.some((id) => id.startsWith('sigrok:'))) throw new Error(`unexpected devices ${ids}`)
+  if (ids.slice(-3).join() !== 'demo,demo-2,demo-scope' || ids.some((id) => id.startsWith('sigrok:'))) throw new Error(`unexpected devices ${ids}`)
   console.log('ok only FX2 boards and the demo devices are listed')
 }

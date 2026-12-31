@@ -133,6 +133,30 @@ A streaming capture SHALL be limited by the computer's memory, not by a smaller 
 - **WHEN** an "Until stopped" capture leaves less available memory than the reserve
 - **THEN** the capture ends in state `done` with all its samples, and a notice says that memory was running out
 
+### Requirement: Devices with their own memory and trigger
+A device that records into its own memory with its own trigger, like an oscilloscope, SHALL be asked for one block of samples at a time. It SHALL record the chosen duration, or as much as its memory holds, with the chosen share before the trigger. Settings it can't do SHALL be refused with a message before the previous capture is replaced. Durations SHALL be offered from 1 µs up to its memory. Stopping while it waits for its trigger SHALL end the capture without samples.
+
+#### Scenario: Trigger in the device's memory
+- **WHEN** the demo oscilloscope records 1 ms at 5 MS/s with a pre-trigger share of 10 % and a trigger on an analog level
+- **THEN** the capture has 5,000 samples and its trigger at sample 500
+
+#### Scenario: Longer than the memory
+- **WHEN** more samples are requested from the engine than the memory holds
+- **THEN** the start fails and names the most it can record
+
+### Requirement: Repeated captures
+For a single device that records into its own memory, a Repeat switch next to Start SHALL make it capture again and again until stopped. Each finished capture SHALL replace the one before as a whole, and the view, markers and channel settings SHALL stay as they are. Status SHALL count the captures. Waiting for a trigger SHALL be shown once it takes longer than half a second, with the last capture still there.
+
+Settings changed during the run SHALL apply from the next capture on, also when the current one is waiting for its trigger. Settings the device can't do SHALL be reported, and the run SHALL go on with the previous ones. With several devices, or with a streaming one, Repeat SHALL NOT be offered and the engine SHALL refuse it.
+
+#### Scenario: Range changed while repeating
+- **WHEN** the range of an input is changed during a repeating run
+- **THEN** the run continues and the next captures use the new range
+
+#### Scenario: No trigger any more
+- **WHEN** the trigger level is moved above the signal during a repeating run
+- **THEN** the state becomes `waiting` and the last finished capture stays on screen
+
 ### Requirement: Captures from several devices
 The system SHALL record from two to four different devices at the same time, each at its own sample rate and with its own sample limit and logic threshold. All devices SHALL be opened before the previous capture is replaced; if one can't be opened, or is given twice, the start SHALL fail with a message naming it. Nothing SHALL be kept until every streaming device delivers samples. A streaming device that delivers nothing within 10 seconds of the first one SHALL be left out with a message.
 
@@ -149,6 +173,14 @@ The capture SHALL count as running while any device is, and stopping SHALL stop 
 #### Scenario: Device with a small memory
 - **WHEN** a device that fills its own memory first records together with a streaming one
 - **THEN** it starts when the streaming device's samples are first kept, and its recording ends early
+
+#### Scenario: Oscilloscope with its own trigger
+- **WHEN** a device with its own memory and trigger records together with a streaming one, and its trigger comes
+- **THEN** the streaming device's capture starts at that moment too, as nearly as the computer learns of it
+
+#### Scenario: Another device triggers first
+- **WHEN** a streaming device's trigger comes while such a device has no trigger set or still waits for its own
+- **THEN** it records from then on until its memory or the chosen duration is full
 
 ### Requirement: Common time axis
 Recordings from several devices SHALL share one time axis that counts samples of the fastest device, or of the first of them if several are equally fast, from the earliest sample recorded. Until the user aligns them, devices SHALL be placed by the time their samples arrived at the computer. Channel numbers SHALL be 64 × device + channel, and analog channel numbers 16 × device + channel, so those of the first device are the same as without other devices.

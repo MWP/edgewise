@@ -32,7 +32,7 @@ cargo build --release -p edgewise-cli
 
 ### `edgewise devices`
 
-List connected native USB/serial hardware (FX2, Saleae Logic 8, Raspberry Pi Pico, Sipeed SLogic, connected OLS/SUMP serial devices), optional `sigrok-cli` analyzers (`--rescan`), and the built-in `demo` and `demo-2` generators:
+List connected native USB/serial hardware (FX2, Saleae Logic 8, Raspberry Pi Pico, Sipeed SLogic, connected OLS/SUMP serial devices), optional `sigrok-cli` analyzers (`--rescan`), and the built-in `demo`, `demo-2` and `demo-scope` generators:
 
 ```bash
 edgewise devices
@@ -64,6 +64,7 @@ Key flags:
 - `--analog <ch,ch,…>`: inputs to record as analog, or `none`, on devices that offer a choice, such as the demo device.
 - `--analog-rate <rate>`: analog sample rate, e.g. `12.5M`. It can differ from `--rate`.
 - `--analog-trigger <input>:<rising|falling>:<volts>`: start when a recorded analog input crosses a voltage, e.g. `A1:rising:1.5`. On one device it can't be combined with the other triggers. With several devices, `2/A1:rising:1.5` names the device.
+- `--input <input>[:<volts per division>][:<ac|dc|gnd>][:x<probe>]`: range, coupling and probe of an oscilloscope input, e.g. `A0:500mV:ac:x10`. The range counts at the tip of the probe, as in the app. Repeat it for each input; with several devices, `2/A0:500mV` names the device.
 - `--firmware-dir <dir>`: extra search folder for FX2/Saleae firmware (also honors `EDGEWISE_FIRMWARE_DIR` and standard OS Edgewise/sigrok firmware paths).
 - Exits non-zero on USB stalls, timeouts, or captures delivering fewer than the requested number of samples.
 

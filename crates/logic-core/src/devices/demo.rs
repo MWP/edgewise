@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 pub const ID: &str = "demo";
-const LOOP_SECS: f64 = 0.02;
+pub(super) const LOOP_SECS: f64 = 0.02;
 
 const RATES: [u64; 8] = [4_000_000, 8_000_000, 10_000_000, 20_000_000, 25_000_000, 50_000_000, 100_000_000, 200_000_000];
 
@@ -50,6 +50,7 @@ fn analog_spec(rates: &[u64]) -> AnalogSpec {
         default_channels: vec![0, 1],
         digital: samplerates.iter().map(|_| (1..=2).map(|n| limits(rates, n)).collect()).collect(),
         alone: vec![2; samplerates.len()],
+        scope: None,
         samplerates,
     }
 }
@@ -122,7 +123,7 @@ impl Default for Demo {
 
 fn default_analog() -> AnalogSettings {
     let spec = analog_spec(&[]);
-    AnalogSettings { channels: spec.default_channels, samplerate: spec.default_samplerate, trigger: None }
+    AnalogSettings { channels: spec.default_channels, samplerate: spec.default_samplerate, trigger: None, scope: vec![] }
 }
 
 /// A second device watching the same signals with its own clock, for captures from several devices.
@@ -157,7 +158,7 @@ fn second_info() -> DeviceInfo {
 }
 
 pub fn infos() -> Vec<DeviceInfo> {
-    let mut v = vec![info(), second_info()];
+    let mut v = vec![info(), second_info(), super::demo_scope::info()];
     if std::env::var_os("EDGEWISE_TEST_DEVICES").is_some() {
         let test = |id: &str, name: &str, max| DeviceInfo { id: id.into(), name: name.into(), max_samples: max, note: None, ..second_info() };
         v.push(test(SHORT_ID, "Short demo", Some(SHORT_SAMPLES)));
@@ -170,6 +171,7 @@ pub fn open(id: &str) -> Option<Box<dyn Driver>> {
     Some(match id {
         ID => Box::new(Demo::default()),
         SECOND_ID => Box::new(SecondDemo::default()),
+        super::demo_scope::ID => Box::new(super::demo_scope::DemoScope::default()),
         SHORT_ID => Box::new(SecondDemo { memory: Some(SHORT_SAMPLES), ..Default::default() }),
         FAILING_ID => Box::new(SecondDemo { fails_after: Some(0.3), ..Default::default() }),
         _ => return None,
@@ -366,7 +368,7 @@ impl Wave {
     }
 }
 
-fn pattern(rate: u64) -> Vec<u8> {
+pub(super) fn pattern(rate: u64) -> Vec<u8> {
     let mut w = Wave { edges: Default::default() };
     w.uart(0, 0.0010, 115_200.0, b"Hello from Edgewise!\r\n");
     w.uart(0, 0.0120, 115_200.0, b"temp=23.5C\r\n");
@@ -385,7 +387,7 @@ fn pattern(rate: u64) -> Vec<u8> {
     w.render(rate)
 }
 
-fn analog_pattern(rate: u64) -> [Vec<f32>; 2] {
+pub(super) fn analog_pattern(rate: u64) -> [Vec<f32>; 2] {
     let n = (LOOP_SECS * rate as f64) as usize;
     let mut rc = Vec::with_capacity(n);
     let mut sine = Vec::with_capacity(n);
@@ -515,8 +517,8 @@ mod tests {
 
     #[test]
     fn channel_limits_are_kept() {
-        let one = AnalogSettings { channels: vec![1], samplerate: 0, trigger: None };
-        let none = AnalogSettings { channels: vec![], samplerate: 0, trigger: None };
+        let one = AnalogSettings { channels: vec![1], samplerate: 0, trigger: None, scope: vec![] };
+        let none = AnalogSettings { channels: vec![], samplerate: 0, trigger: None, scope: vec![] };
         let pick = |rate, analog: &AnalogSettings, wanted: Option<&[u8]>| info().choose_digital(rate, analog, wanted);
         assert_eq!(pick(20_000_000, &default_analog(), None), Ok(0xff));
         assert_eq!(pick(200_000_000, &none, None), Ok(0x0f));
@@ -537,7 +539,7 @@ mod tests {
         for id in [ID, SECOND_ID] {
             for rate in analog_spec(&[]).samplerates {
                 let mut dev = open(id).unwrap();
-                dev.prepare(&DeviceStart { analog: Some(AnalogSettings { channels: vec![1], samplerate: rate, trigger: None }), ..Default::default() }).unwrap();
+                dev.prepare(&DeviceStart { analog: Some(AnalogSettings { channels: vec![1], samplerate: rate, trigger: None, scope: vec![] }), ..Default::default() }).unwrap();
                 assert_eq!(dev.analog_channels(), ["A1 (Sine)"]);
                 let digital = 4_000_000u64;
                 let (mut volts, mut seen) = (Vec::new(), 0usize);
@@ -553,7 +555,7 @@ mod tests {
                 assert!((rise - want).abs() < 2.0 / own + 1e-6, "{id} at {rate}: {rise}");
             }
         }
-        let bad = DeviceStart { analog: Some(AnalogSettings { channels: vec![0], samplerate: 7, trigger: None }), ..Default::default() };
+        let bad = DeviceStart { analog: Some(AnalogSettings { channels: vec![0], samplerate: 7, trigger: None, scope: vec![] }), ..Default::default() };
         assert!(Demo::default().prepare(&bad).unwrap_err().contains("7 Hz"));
     }
 }

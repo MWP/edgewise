@@ -7,7 +7,7 @@ import { Refresher } from '../liveRefresh'
 import { markerTooltipLabel, resolveMarkerRange } from '../markers'
 import { get, set, useStore } from '../store'
 import { adaptTraceColor, getCanvasTheme, type CanvasTheme } from '../theme'
-import type { Channel, Marker } from '../types'
+import type { Channel, Marker, Status } from '../types'
 
 export interface OverviewIndicator {
   id: string
@@ -131,6 +131,9 @@ function drawBars(cv: HTMLCanvasElement, cols: BigUint64Array[], channels: Chann
     ctx.fillRect(i / dpr, (h - bh) / 2, 1 / dpr, bh)
   }
 }
+
+/** The captures of a repeating run count as one: their bars may lag behind a little. */
+const captureKey = (s: Status) => (s.frames ? 'repeating' : String(s.captureId))
 
 /** Whole-capture activity strip with the visible window and trigger/marker/bookmark ticks. */
 export function Overview() {
@@ -295,7 +298,7 @@ export function Overview() {
         })
       )
       const now = get()
-      if (now.status.captureId !== status.captureId || now.status.samples === 0) return
+      if (captureKey(now.status) !== captureKey(status) || now.status.samples === 0) return
       const bars = data.current.bars ?? document.createElement('canvas')
       bars.width = width
       bars.height = cv.height
@@ -314,7 +317,7 @@ export function Overview() {
       return
     }
     // What shows is of another capture until the new bars arrive.
-    const key = String(status.captureId)
+    const key = captureKey(status)
     if (key !== data.current.key) data.current = { key, bars: null, samples: 0 }
     refresh.current?.request(isBusy(status) ? LIVE_BARS_MS : 0)
   }, [status.captureId, status.samples, status.state, status.devices, channels, offKey, size.w, size.h, theme])

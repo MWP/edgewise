@@ -101,6 +101,8 @@ export interface AnalogHover {
 }
 
 export const DURATIONS = [0.001, 0.01, 0.1, 0.5, 1, 2, 5, 10, 30, 0]
+/** Oscilloscopes fill their memory in a short time. */
+export const SCOPE_DURATIONS = [1e-6, 1e-5, 1e-4, ...DURATIONS]
 
 export type InspectorTab = 'timing' | 'stats' | 'anomalies' | 'diff' | 'contracts' | 'pipeline'
 
@@ -230,6 +232,8 @@ export interface State {
   analog: AnalogSettings | null
   /** Digital channels not to record, on devices with a choice. */
   digitalOff: number[]
+  /** Capture again and again until stopped, on an oscilloscope. */
+  repeat: boolean
   /** Optional pulse-width / glitch trigger condition. */
   pulseTrigger: PulseTrigger | null
   status: Status
@@ -306,6 +310,7 @@ export const useStore = create<State>(() => ({
   voltageThreshold: 1.5,
   analog: null,
   digitalOff: [],
+  repeat: false,
   pulseTrigger: null,
   status: {
     state: 'idle',

@@ -8,7 +8,7 @@ use crate::format::{
 };
 use crate::io::{discover_firmware_dirs, emit_output, load_capture, load_capture_with_rate, write_text_file};
 use crate::parse::{
-    load_contracts, load_decoder_specs, parse_analog_trigger, parse_duration_s, parse_pulse_trigger, parse_rate, parse_trigger_terms, split_device,
+    load_contracts, load_decoder_specs, parse_analog_trigger, parse_duration_s, parse_input, parse_pulse_trigger, parse_rate, parse_trigger_terms, split_device,
     topological_order, DecoderSpec,
 };
 use crate::{CliError, CliOutcome};
@@ -638,6 +638,7 @@ fn cmd_capture(args: CaptureArgs) -> Result<CliOutcome, CliError> {
     let started = Instant::now();
     engine
         .start(StartOptions {
+            repeat: false,
             device_id: dev.id.clone(),
             samplerate,
             sample_limit,
@@ -808,6 +809,18 @@ fn option_for<'a>(what: &str, given: &'a [String], d: usize, count: usize) -> Re
     Ok(found)
 }
 
+/// Like `option_for`, for an option that can be repeated.
+fn options_for<'a>(given: &'a [String], d: usize, count: usize) -> Result<Vec<&'a str>, CliError> {
+    let mut found = Vec::new();
+    for value in given {
+        let (device, value) = split_device(value, count)?;
+        if device == d {
+            found.push(value);
+        }
+    }
+    Ok(found)
+}
+
 /// "0,4,8", "A0,A4" with letter 'A', or "none".
 fn parse_channels(s: &str, letter: char) -> Result<Vec<u8>, CliError> {
     if s.trim().eq_ignore_ascii_case("none") {
@@ -826,7 +839,8 @@ fn analog_settings(args: &CaptureArgs, dev: &DeviceInfo, d: usize) -> Result<Opt
     let channels = option_for("--analog", &args.analog, d, count)?;
     let rate = option_for("--analog-rate", &args.analog_rate, d, count)?;
     let trigger = option_for("--analog-trigger", &args.analog_trigger, d, count)?;
-    if channels.is_none() && rate.is_none() && trigger.is_none() {
+    let inputs = options_for(&args.input, d, count)?;
+    if channels.is_none() && rate.is_none() && trigger.is_none() && inputs.is_empty() {
         return Ok(None);
     }
     let Some(spec) = &dev.analog else {
@@ -840,6 +854,9 @@ fn analog_settings(args: &CaptureArgs, dev: &DeviceInfo, d: usize) -> Result<Opt
         chosen.samplerate = parse_rate(r)?;
     }
     chosen.trigger = trigger.map(parse_analog_trigger).transpose()?;
+    for input in inputs {
+        parse_input(input, &mut chosen.scope).map_err(|e| CliError(format!("{}: {e}", dev.name)))?;
+    }
     spec.choose(Some(&chosen)).map(Some).map_err(|e| CliError(format!("{}: {e}", dev.name)))
 }
 
@@ -876,7 +893,7 @@ fn short_device_name(full: &str, taken: &[String]) -> String {
         } else if analyzer(i) || is(words.get(i), &["device"]) {
             i += 1;
         } else {
-            kept.push(words[i]);
+            kept.push(if is(words.get(i), &["oscilloscope"]) { "scope" } else { words[i] });
             i += 1;
         }
     }
@@ -966,6 +983,7 @@ fn capture_together(engine: &Engine, args: CaptureArgs) -> Result<CliOutcome, Cl
     let started = Instant::now();
     engine
         .start(StartOptions {
+            repeat: false,
             device_id: starts[0].device_id.clone(),
             samplerate: starts[0].samplerate,
             sample_limit: 0,

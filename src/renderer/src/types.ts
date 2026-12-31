@@ -87,6 +87,25 @@ export interface AnalogSpec {
   digital?: number[][][]
   /** For each analog rate, the most analog channels; missing when they all fit. */
   alone?: number[]
+  /** Adjustable input stage, on oscilloscopes. */
+  scope?: ScopeSpec
+}
+
+/** Input stage of a device that records into its own memory with its own trigger. */
+export interface ScopeSpec {
+  /** Ranges in mV per division at the device's input. */
+  rangesMv: number[]
+  defaultRangeMv: number
+}
+
+export type Coupling = 'dc' | 'ac' | 'gnd'
+
+export interface ScopeChannel {
+  /** Range in mV per division at the device's input, so without the probe's attenuation. */
+  rangeMv: number
+  coupling: Coupling
+  /** Attenuation of the probe: 1, 10, 100. */
+  probe: number
 }
 
 /** An analog input rising or falling through a level in volts. */
@@ -103,6 +122,8 @@ export interface AnalogSettings {
   samplerate: number
   /** Starts the capture, instead of digital conditions. */
   trigger?: AnalogTrigger
+  /** Input stages by input number, on oscilloscopes. */
+  scope?: ScopeChannel[]
 }
 
 export type WinUsbInstallStatus =
@@ -209,6 +230,10 @@ export interface Status {
   notice?: string | null
   /** Active non-destructive glitch filter min pulse width in samples (0 = off). */
   glitchFilter: number
+  /** Captures a repeating run has finished; 0 for a single one. */
+  frames?: number
+  /** Why a repeating run kept its previous settings. */
+  rejected?: string | null
   /** Digital channels the capture recorded, when they aren't all, by number in the whole capture. */
   recorded?: number[] | null
   /** Synchronized analog channels attached to the active capture. */

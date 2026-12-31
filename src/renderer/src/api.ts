@@ -116,6 +116,23 @@ declare global {
 export const bridge = window.edgewise
 const call = bridge.call
 
+export interface StartOptions {
+  deviceId: string
+  samplerate: number
+  sampleLimit: number
+  trigger: { channel: number; condition: string }[]
+  pulseTrigger?: PulseTrigger | null
+  pretrigger: number
+  pretriggerTime: number
+  voltageThreshold?: number
+  analog?: AnalogSettings
+  digital?: number[]
+  /** Two or more devices to record together; replaces the single-device fields. */
+  devices?: DeviceStart[]
+  /** Capture again and again until stopped. */
+  repeat?: boolean
+}
+
 /** Typed wrapper over the Rust engine living in the main process. */
 export const engine = {
   listDevices: (): Promise<DeviceInfo[]> => call('listDevices'),
@@ -133,20 +150,9 @@ export const engine = {
   /** Lists actionable issues for plugged-in paired serial devices that failed auto-reconnect. */
   listPairedSerialIssues: (): Promise<PairedSerialIssue[]> => call('listPairedSerialIssues'),
   sigrokStatus: (): Promise<SigrokStatus> => call('sigrokStatus'),
-  start: (opts: {
-    deviceId: string
-    samplerate: number
-    sampleLimit: number
-    trigger: { channel: number; condition: string }[]
-    pulseTrigger?: PulseTrigger | null
-    pretrigger: number
-    pretriggerTime: number
-    voltageThreshold?: number
-  analog?: AnalogSettings
-  digital?: number[]
-    /** Two or more devices to record together; replaces the single-device fields. */
-    devices?: DeviceStart[]
-  }): Promise<void> => call('start', opts),
+  start: (opts: StartOptions): Promise<void> => call('start', opts),
+  /** New settings for a repeating run. */
+  update: (opts: StartOptions): Promise<void> => call('update', opts),
   stop: (): Promise<void> => call('stop'),
   /** Discards the capture and goes back to idle; ignored while capturing. */
   clear: (): Promise<void> => call('clear'),

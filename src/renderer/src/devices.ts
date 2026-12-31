@@ -63,6 +63,7 @@ const MAX_NAME = 16
 export function shortDeviceName(full: string, taken: string[] = []): string {
   const short = full
     .replace(/\b(logic analy[sz]er|analy[sz]er|device)\b/gi, ' ')
+    .replace(/\boscilloscope\b/i, 'scope')
     .replace(/\s+/g, ' ')
     .trim()
   return uniqueDeviceName(short || full, taken)

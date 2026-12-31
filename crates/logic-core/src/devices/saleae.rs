@@ -1927,6 +1927,7 @@ printf 'noop' > squashfs-root/usr/bin/other
             voltage_threshold: None,
             analog: None,
             digital: None,
+            repeat: false,
             devices: vec![],
         };
         e.start(opts).expect("engine.start failed");

@@ -1,6 +1,7 @@
 //! Capture sources.
 
 pub mod demo;
+pub mod demo_scope;
 #[cfg(feature = "hardware")]
 pub mod fx2lafw;
 #[cfg(feature = "hardware")]
@@ -49,13 +50,64 @@ pub struct AnalogSpec {
     /// Empty when they all fit at every rate.
     #[serde(default)]
     pub alone: Vec<u8>,
+    /// Adjustable input stage, on oscilloscopes.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scope: Option<ScopeSpec>,
+}
+
+/// What an oscilloscope's input stage offers.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScopeSpec {
+    /// Ranges in mV per division at the device's input.
+    pub ranges_mv: Vec<u32>,
+    pub default_range_mv: u32,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Coupling {
+    Ac,
+    #[default]
+    Dc,
+    Gnd,
+}
+
+/// Input stage of one analog input.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScopeChannel {
+    /// Range in mV per division at the device's input, so without the probe's attenuation.
+    pub range_mv: u32,
+    #[serde(default)]
+    pub coupling: Coupling,
+    /// Attenuation of the probe: 1, 10, ...
+    pub probe: f64,
+}
+
+impl ScopeSpec {
+    /// The settings of `inputs` inputs; those left out get the defaults.
+    fn choose(&self, inputs: usize, wanted: &[ScopeChannel]) -> Result<Vec<ScopeChannel>, String> {
+        let default = ScopeChannel { range_mv: self.default_range_mv, coupling: Coupling::Dc, probe: 1.0 };
+        let all: Vec<ScopeChannel> = (0..inputs).map(|i| *wanted.get(i).unwrap_or(&default)).collect();
+        for (i, c) in all.iter().enumerate() {
+            if !self.ranges_mv.contains(&c.range_mv) {
+                return Err(format!("A{i} has no range of {} mV per division", c.range_mv));
+            }
+            if !(c.probe.is_finite() && c.probe > 0.0) {
+                return Err(format!("The probe of A{i} needs an attenuation above 0"));
+            }
+        }
+        Ok(all)
+    }
 }
 
 impl AnalogSpec {
     /// The inputs and rate to record, checked and in order.
     pub fn choose(&self, wanted: Option<&AnalogSettings>) -> Result<AnalogSettings, String> {
+        let scope = |wanted: &[ScopeChannel]| self.scope.as_ref().map_or(Ok(Vec::new()), |s| s.choose(self.channels.len(), wanted));
         let Some(wanted) = wanted else {
-            return Ok(AnalogSettings { channels: self.default_channels.clone(), samplerate: self.default_samplerate, trigger: None });
+            return Ok(AnalogSettings { channels: self.default_channels.clone(), samplerate: self.default_samplerate, trigger: None, scope: scope(&[])? });
         };
         let mut channels = wanted.channels.clone();
         channels.sort_unstable();
@@ -74,7 +126,7 @@ impl AnalogSpec {
                 return Err("The trigger level isn't a voltage".into());
             }
         }
-        Ok(AnalogSettings { channels, samplerate: wanted.samplerate, trigger: wanted.trigger })
+        Ok(AnalogSettings { channels, samplerate: wanted.samplerate, trigger: wanted.trigger, scope: scope(&wanted.scope)? })
     }
 }
 
@@ -88,6 +140,9 @@ pub struct AnalogSettings {
     /// Starts the capture, instead of digital conditions. Its channel is one of `channels`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trigger: Option<AnalogTrigger>,
+    /// Input stages by input number, on devices with a `ScopeSpec`; the default for those left out.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub scope: Vec<ScopeChannel>,
 }
 
 /// An analog input rising or falling through a level.
@@ -95,7 +150,7 @@ pub struct AnalogSettings {
 pub struct AnalogTrigger {
     pub channel: u8,
     pub rising: bool,
-    /// Volts.
+    /// Volts, at the tip of the probe if there is one.
     pub level: f64,
 }
 
@@ -185,6 +240,35 @@ impl DeviceInfo {
     }
 }
 
+/// One recording into a device's own memory.
+pub struct BlockRequest<'a> {
+    /// Rate, length (0 = all that fits), channels and trigger. They are those `prepare` was
+    /// given, except that the triggers are left out when another device has triggered already.
+    pub settings: &'a DeviceStart,
+    /// Share of the samples before the trigger, 0 to 1.
+    pub pretrigger: f64,
+}
+
+/// What `Driver::capture_block` recorded.
+pub struct Block {
+    /// Like the samples `Driver::acquire` sends.
+    pub digital: Vec<u8>,
+    /// Volts, by position among `Driver::analog_channels`.
+    pub analog: Vec<Vec<f32>>,
+    pub trigger: Option<u64>,
+}
+
+/// How far `Driver::capture_block` is.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum BlockState {
+    /// The first sample is being recorded.
+    Started,
+    /// Waiting for the trigger.
+    Armed,
+    /// The trigger came just now. Always reported before returning a block with a trigger.
+    Triggered,
+}
+
 pub trait Driver: Send {
     fn channels(&self) -> usize;
     /// Takes the settings of the next capture and refuses those the device can't do.
@@ -210,7 +294,26 @@ pub trait Driver: Send {
     fn set_sample_limit(&mut self, _limit: u64) {}
     /// True for a device that fills its own memory first and sends the samples afterwards.
     fn is_buffered(&self) -> bool {
+        self.block_mode()
+    }
+    /// True for a device that also has its own trigger, like an oscilloscope. It is used
+    /// through `capture_block` instead of `acquire`.
+    fn block_mode(&self) -> bool {
         false
+    }
+    /// Whether `capture_block` can do this, without touching the device.
+    fn check_block(&self, _request: &BlockRequest) -> Result<(), String> {
+        Ok(())
+    }
+    /// Records one block; `None` when `stop` was set meanwhile. Can be called again and again.
+    fn capture_block(
+        &mut self,
+        _request: &BlockRequest,
+        _stop: &AtomicBool,
+        _on: &dyn Fn(BlockState),
+        _progress: &dyn Fn(&str),
+    ) -> Result<Option<Block>, String> {
+        Err("This device streams its samples".into())
     }
     /// Stream samples into `sink` until it returns false or `stop` is set.
     fn acquire(

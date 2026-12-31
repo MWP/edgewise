@@ -2,7 +2,7 @@ import { DECODER_DEFAULTS, decoderChannels, sameFx2Model } from './actions'
 import { fitAnalog, parseAnalog, parseOff } from './analog'
 import { DEVICE_CHANNELS, hasChannel, MAX_DEVICES, uniqueDeviceName, type Drift, type MoreDevice } from './devices'
 import { clampRowHeight, isHeightKey } from './layout'
-import { DURATIONS, makeChannels, type DecoderPlacement, type State } from './store'
+import { SCOPE_DURATIONS, makeChannels, type DecoderPlacement, type State } from './store'
 import { isStackedConfig, type AnalogSettings, type Channel, type DecoderConfig, type DeviceInfo, type PairedSerialDevice, type TriggerCondition } from './types'
 
 /** The capture settings kept across launches (spec: app-shell, Remembered capture settings). */
@@ -39,6 +39,8 @@ export interface Saved {
   analog?: AnalogSettings
   /** Digital channels switched off (omitted when none). */
   digitalOff?: number[]
+  /** Set when captures repeat until stopped. */
+  repeat?: boolean
   channels: (SavedChannel | null)[]
   /** Optional display ordering of hardware channel indices (omitted when default 0..n-1). */
   channelOrder?: number[]
@@ -95,7 +97,7 @@ export function clampThreshold(v: number, min: number, max: number, step = 0.1):
 
 export function toSaved(
   s: Pick<State, 'deviceId' | 'samplerate' | 'duration' | 'pretrigger' | 'pretriggerTime' | 'channels' | 'decoders'> &
-    Partial<Pick<State, 'decoderPlacement' | 'reverseChannels' | 'trackOrder' | 'voltageThreshold' | 'analog' | 'digitalOff' | 'rowHeights' | 'autoLayout' | 'deviceName' | 'moreDevices' | 'drift'>>
+    Partial<Pick<State, 'decoderPlacement' | 'reverseChannels' | 'trackOrder' | 'voltageThreshold' | 'analog' | 'digitalOff' | 'repeat' | 'rowHeights' | 'autoLayout' | 'deviceName' | 'moreDevices' | 'drift'>>
 ): Saved {
   // Store channels indexed by hardware index for backward compatibility with v1 settings.
   const byIndex: (SavedChannel | null)[] = Array.from(
@@ -138,6 +140,7 @@ export function toSaved(
       : {}),
     ...(s.analog ? { analog: s.analog } : {}),
     ...(s.digitalOff?.length ? { digitalOff: s.digitalOff } : {}),
+    ...(s.repeat ? { repeat: true } : {}),
     channels: byIndex,
     ...(isDefaultOrder ? {} : { channelOrder: order }),
     ...(s.decoderPlacement === 'above' ? { decoderPlacement: 'above' as const } : {}),
@@ -266,6 +269,7 @@ export function parseSaved(text: string | null): Saved | null {
     voltageThreshold,
     analog,
     digitalOff,
+    repeat,
     channels,
     channelOrder,
     decoderPlacement,
@@ -307,7 +311,7 @@ export function parseSaved(text: string | null): Saved | null {
     ...(parsedMore.length > 0 ? { moreDevices: parsedMore } : {}),
     ...(parsedDrift.length > 0 ? { drift: Object.fromEntries(parsedDrift) } : {}),
     samplerate: typeof samplerate === 'number' ? samplerate : 0,
-    duration: typeof duration === 'number' && DURATIONS.includes(duration) ? duration : DEFAULT_DURATION,
+    duration: typeof duration === 'number' && SCOPE_DURATIONS.includes(duration) ? duration : DEFAULT_DURATION,
     pretrigger: typeof pretrigger === 'number' && pretrigger >= 0 && pretrigger <= 0.9 ? pretrigger : DEFAULT_PRETRIGGER,
     pretriggerTime:
       typeof pretriggerTime === 'number' && pretriggerTime >= 0 && pretriggerTime <= 1 ? pretriggerTime : DEFAULT_PRETRIGGER_TIME,
@@ -316,6 +320,7 @@ export function parseSaved(text: string | null): Saved | null {
       : {}),
     ...(parsedAnalog ? { analog: parsedAnalog } : {}),
     ...(parsedOff.length > 0 ? { digitalOff: parsedOff } : {}),
+    ...(repeat === true ? { repeat } : {}),
     channels: Array.isArray(channels) ? channels.map(parseChannel) : [],
     ...(parsedOrder ? { channelOrder: parsedOrder } : {}),
     ...(parsedPlacement ? { decoderPlacement: parsedPlacement } : {}),

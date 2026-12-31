@@ -13,6 +13,7 @@ import {
   Moon,
   Play,
   RefreshCw,
+  Repeat,
   ShieldCheck,
   Sparkles,
   Square,
@@ -24,8 +25,9 @@ import {
 import { bridge } from '../api'
 import { ChannelsChip } from './ChannelChoice'
 import {
-  captureProblem, switchedOff,
   bufferedDurationOptions,
+  captureProblem,
+  chosenDevices,
   clearCapture,
   copyDiagnosticReport,
   dismissLinuxUdevPrompt,
@@ -40,19 +42,20 @@ import {
   openFile,
   refreshDevices,
   retryAtLowerRate,
-  chosenDevices,
+  setAnalogTrigger,
   setCaptureSamplerate,
   setGlitchFilter,
-  setAnalogTrigger,
   setPulseTrigger,
   setTrigger,
+  singleScope,
+  switchedOff,
   toast,
   toggleCapture
 } from '../actions'
 import { joinChannel, ownChannel, triggerSummary } from '../devices'
 import { fmtFreq, fmtRate, fmtTime } from '../format'
 import { pairedSerialKey } from '../settings'
-import { channelTitle, DURATIONS, set, setTheme, useDeviceTags, useStore } from '../store'
+import { channelTitle, DURATIONS, SCOPE_DURATIONS, set, setTheme, useDeviceTags, useStore } from '../store'
 import type { ThemeMode } from '../theme'
 import type { AnalogTrigger, PulseTrigger } from '../types'
 import { AlignMenu } from './AlignMenu'
@@ -76,9 +79,14 @@ export function TopBar() {
   const missingSamplerate = useStore((s) => s.missingSamplerate)
   const status = useStore((s) => s.status)
   const dev = devices.find((d) => d.id === deviceId)
+  const repeat = useStore((s) => s.repeat)
   const several = useStore((s) => s.moreDevices.length > 0)
+  const anyScope = useStore(() => chosenDevices().some((c) => c.device?.analog?.scope))
   const moreConnected = useStore((s) => s.moreDevices.every((m) => s.devices.some((d) => d.id === m.id)))
   const busy = isBusy(status)
+  const scope = useStore(() => singleScope() !== null)
+  // A repeating run takes new settings as it goes.
+  const locked = busy && !((status.frames ?? 0) > 0 || (scope && repeat))
   const readOnly = Boolean(bridge.readOnly)
 
   if (readOnly) {
@@ -187,7 +195,7 @@ export function TopBar() {
         {!several && (
           <label className="field">
             <span className="field-label">Sample rate</span>
-            <select value={samplerate} onChange={(e) => set({ samplerate: Number(e.target.value) })} disabled={busy || analogTimed} title={analogTimed ? 'Without digital channels, the analog rate applies' : undefined}>
+            <select value={samplerate} onChange={(e) => set({ samplerate: Number(e.target.value) })} disabled={locked || analogTimed} title={analogTimed ? 'Without digital channels, the analog rate applies' : undefined}>
               {(dev?.samplerates ?? [samplerate]).map((r) => (
                 <option key={r} value={r}>
                   {fmtRate(r)}
@@ -202,7 +210,7 @@ export function TopBar() {
           <select
             value={several ? duration : effectiveDurationValue(duration, samplerate, dev?.maxSamples)}
             onChange={(e) => set({ duration: Number(e.target.value) })}
-            disabled={busy}
+            disabled={locked}
             title={
               dev?.maxSamples && !several
                 ? `Hardware buffer limit: ${dev.maxSamples.toLocaleString('en-US')} samples max (${fmtTime(dev.maxSamples / Math.max(samplerate, 1))} at ${fmtRate(samplerate)}). Lower the sample rate for a longer capture window.`
@@ -210,8 +218,8 @@ export function TopBar() {
             }
           >
             {(several
-              ? DURATIONS.map((d) => ({ value: d, label: d === 0 ? 'Until stopped' : fmtTime(d) }))
-              : bufferedDurationOptions(samplerate, dev?.maxSamples)
+              ? SCOPE_DURATIONS.filter((d) => anyScope || d === duration || DURATIONS.includes(d)).map((d) => ({ value: d, label: d === 0 ? 'Until stopped' : fmtTime(d) }))
+              : bufferedDurationOptions(samplerate, dev?.maxSamples, anyScope, duration)
             ).map((opt) => (
               <option key={opt.value} value={opt.value}>
                 {opt.label}
@@ -227,14 +235,14 @@ export function TopBar() {
               data-testid="threshold-select"
               value={voltageThreshold.toFixed(1)}
               onChange={(e) => set({ voltageThreshold: Number(e.target.value) })}
-              disabled={busy}
+              disabled={locked}
             >
               <ThresholdOptions spec={dev.voltageThreshold} />
             </select>
           </label>
         )}
 
-        <ChannelsChip busy={busy} />
+        <ChannelsChip busy={locked} />
         <TriggerChip />
         <AlignMenu mod={MOD.replace('+', '')} />
         <GlitchFilterChip busy={busy} />
@@ -273,6 +281,7 @@ export function TopBar() {
       <button className="icon-btn ghost" title="Clear capture" onClick={clearCapture} disabled={busy || status.samples === 0}>
         <Trash2 size={16} />
       </button>
+      {scope && <RepeatButton busy={busy} on={repeat} />}
       <CaptureButton busy={busy} deviceConnected={deviceConnected && moreConnected} />
     </header>
   )
@@ -509,6 +518,21 @@ export function PairedSerialIssueBanner() {
   )
 }
 
+function RepeatButton({ busy, on }: { busy: boolean; on: boolean }) {
+  return (
+    <button
+      className={`icon-btn ghost repeat-btn ${on ? 'on' : ''}`}
+      aria-label="Repeat captures"
+      aria-pressed={on}
+      title={on ? 'Repeat: captures again and again until you press Stop' : 'Single: takes one capture (click to repeat)'}
+      onClick={() => set({ repeat: !on })}
+      disabled={busy}
+    >
+      <Repeat size={15} />
+    </button>
+  )
+}
+
 function CaptureButton({ busy, deviceConnected }: { busy: boolean; deviceConnected: boolean }) {
   const status = useStore((s) => s.status)
   const duration = useStore((s) => s.duration)
@@ -516,7 +540,7 @@ function CaptureButton({ busy, deviceConnected }: { busy: boolean; deviceConnect
   const maxSamples = useStore((s) => s.devices.find((d) => d.id === s.deviceId)?.maxSamples)
   const several = useStore((s) => s.moreDevices.length > 0)
   const limit = several ? duration * status.samplerate : effectiveSampleLimit(duration, busy ? status.samplerate : rate, maxSamples)
-  const pct = busy && limit > 0 ? Math.min(100, (status.samples / limit) * 100) : 0
+  const pct = busy && limit > 0 && !status.frames ? Math.min(100, (status.samples / limit) * 100) : 0
   const label =
     status.state === 'starting' ? status.message || 'Starting…' : status.state === 'waiting' ? 'Armed' : busy ? 'Stop' : 'Start'
   const problem = useStore(captureProblem)

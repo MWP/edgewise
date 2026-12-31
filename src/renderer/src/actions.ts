@@ -1,4 +1,4 @@
-import { bridge, engine } from './api'
+import { bridge, engine, type StartOptions } from './api'
 import { channelProblem, digitalChannels, fitAnalog, fmtChannels, timelineRate } from './analog'
 import { fmtCount, fmtRate, fmtTime } from './format'
 import { joinChannel,
@@ -48,6 +48,7 @@ import {
 import {
   DECODER_COLORS,
   DURATIONS,
+  SCOPE_DURATIONS,
   get,
   firstDeviceName,
   makeChannels,
@@ -102,7 +103,8 @@ import {
   type TimingViolation,
   type TriggerCondition,
   type Channel,
-  type DeviceStart
+  type DeviceStart,
+  ScopeChannel
 } from './types'
 import { clampViewTo, frameExactRange, frameRange, pagePan, viewPath, type ViewRange } from './view'
 
@@ -146,6 +148,7 @@ export function restoreSettings(saved: Saved | null) {
       ...(saved.voltageThreshold !== undefined ? { voltageThreshold: saved.voltageThreshold } : {}),
       analog: saved.analog ?? null,
       digitalOff: saved.digitalOff ?? [],
+      repeat: saved.repeat ?? false,
       decoderPlacement: saved.decoderPlacement ?? 'below',
       reverseChannels: saved.reverseChannels ?? false,
       rowHeights: saved.rowHeights ?? {},
@@ -581,6 +584,7 @@ export function resetSettings() {
     voltageThreshold,
     analog: null,
     digitalOff: [],
+    repeat: false,
     samplerate,
     pulseTrigger: null,
     overrunRetry: null
@@ -764,24 +768,26 @@ export function effectiveDurationValue(duration: number, samplerate: number, max
   if (duration <= 0) return 0
   const requested = Math.round(duration * samplerate)
   if (requested < 4 || requested >= maxSamples) return 0
-  return DURATIONS.includes(duration) ? duration : 0
+  return SCOPE_DURATIONS.includes(duration) ? duration : 0
 }
 
 /**
  * Builds Duration dropdown options. Streaming devices show all `DURATIONS` presets plus
  * "Until stopped"; buffered single-shot devices (`maxSamples`) show only sub-buffer presets
- * plus an explicit full-buffer option annotated with the device's sample cap.
+ * plus an explicit full-buffer option annotated with the device's sample cap. Durations below
+ * 1 ms are for oscilloscopes, and for others only listed when one was `chosen` before.
  */
-export function bufferedDurationOptions(samplerate: number, maxSamples?: number): DurationOption[] {
+export function bufferedDurationOptions(samplerate: number, maxSamples?: number, scope = false, chosen?: number): DurationOption[] {
   const safeRate = Math.max(samplerate, 1)
+  const durations = SCOPE_DURATIONS.filter((d) => scope || d === chosen || DURATIONS.includes(d))
   if (maxSamples == null || maxSamples <= 0) {
-    return DURATIONS.map((d) => ({
+    return durations.map((d) => ({
       value: d,
       label: d === 0 ? 'Until stopped' : `${fmtTime(d)} · ${fmtCount(d * safeRate)}`
     }))
   }
   const opts: DurationOption[] = []
-  for (const d of DURATIONS) {
+  for (const d of durations) {
     if (d <= 0) continue
     const samples = Math.round(d * safeRate)
     if (samples >= 4 && samples < maxSamples) {
@@ -952,22 +958,18 @@ export async function forgetPairedSerialDevice(target: {
   toast(`Forgot ${target.name ?? target.serialNumber}`)
 }
 
-export async function startCapture() {
-  const { duration, pretrigger, pretriggerTime } = get()
-  if (!get().deviceId) return toast('No device selected')
-  const count = chosenDevices().length
-  const missing = chosenDevices().find((c) => !c.device)
-  if (missing) return toast(count > 1 ? `${missing.name} isn't connected` : "Device isn't connected")
-  for (let slot = 0; slot < count; slot++) {
-    if (!(await prepareDevice(slot))) return
-  }
-  // Another selection may have been made while a prompt was open.
+/** The single chosen device, when it is an oscilloscope. Only that can repeat captures. */
+export function singleScope(): DeviceInfo | null {
   const chosen = chosenDevices()
-  if (chosen.length !== count || chosen.some((c) => !c.device)) return
-  listChosenChannels()
-  const { channels, pulseTrigger } = get()
-  const problem = captureProblem()
-  if (problem) return toast(problem)
+  const dev = chosen.length === 1 ? chosen[0].device : undefined
+  return dev?.analog?.scope ? dev : null
+}
+
+/** The capture settings as the engine takes them. */
+function startOptions(): StartOptions {
+  const { duration, pretrigger, pretriggerTime, channels, pulseTrigger, repeat } = get()
+  const chosen = chosenDevices()
+  const count = chosen.length
   const clock = chosen[clockDevice(chosen.map((c) => c.rate))].id
   const starts: DeviceStart[] = chosen.map((c, slot) => ({
     deviceId: c.id,
@@ -985,6 +987,52 @@ export async function startCapture() {
     ...(c.digital ? { digital: c.digital } : {}),
     ...(count > 1 ? { ppm: knownDrift(get().drift, c.id, clock) } : {})
   }))
+  const { name: _name, ppm: _ppm, ...first } = starts[0]
+  return {
+    ...first,
+    pretrigger,
+    pretriggerTime,
+    ...(repeat && singleScope() ? { repeat } : {}),
+    ...(count > 1 ? { devices: starts } : {})
+  }
+}
+
+/** Settings a repeating run was last given, as JSON; `null` when no such run was started. */
+let sentOptions: string | null = null
+let updateTimer: ReturnType<typeof setTimeout> | undefined
+
+/** Passes changed settings to a repeating run, once they have settled for a moment. */
+useStore.subscribe((s, prev) => {
+  const keys = ['analog', 'digitalOff', 'channels', 'pulseTrigger', 'samplerate', 'duration', 'pretrigger', 'voltageThreshold'] as const
+  if (sentOptions === null || keys.every((k) => s[k] === prev[k])) return
+  clearTimeout(updateTimer)
+  updateTimer = setTimeout(() => {
+    if (sentOptions === null || !isBusy(get().status) || !singleScope() || captureProblem()) return
+    const opts = startOptions()
+    const json = JSON.stringify(opts)
+    if (json === sentOptions) return
+    const old = JSON.parse(sentOptions) as StartOptions
+    // The old view means nothing on another time scale.
+    if (old.samplerate !== opts.samplerate || old.sampleLimit !== opts.sampleLimit) set({ follow: true })
+    sentOptions = json
+    engine.update(opts).catch((e) => toast(String((e as Error).message ?? e)))
+  }, 150)
+})
+
+export async function startCapture() {
+  if (!get().deviceId) return toast('No device selected')
+  const count = chosenDevices().length
+  const missing = chosenDevices().find((c) => !c.device)
+  if (missing) return toast(count > 1 ? `${missing.name} isn't connected` : "Device isn't connected")
+  for (let slot = 0; slot < count; slot++) {
+    if (!(await prepareDevice(slot))) return
+  }
+  // Another selection may have been made while a prompt was open.
+  const chosen = chosenDevices()
+  if (chosen.length !== count || chosen.some((c) => !c.device)) return
+  listChosenChannels()
+  const problem = captureProblem()
+  if (problem) return toast(problem)
   try {
     set({
       follow: true,
@@ -1001,8 +1049,9 @@ export async function startCapture() {
       contracts: resetContractEvaluationState(get().contracts),
       pipeline: resetPipelineReportState(get().pipeline)
     })
-    const { name: _name, ppm: _ppm, ...first } = starts[0]
-    await engine.start({ ...first, pretrigger, pretriggerTime, ...(count > 1 ? { devices: starts } : {}) })
+    const opts = startOptions()
+    sentOptions = opts.repeat ? JSON.stringify(opts) : null
+    await engine.start(opts)
     await pollStatus()
   } catch (e) {
     const msg = String((e as Error).message ?? e)
@@ -1092,6 +1141,7 @@ export async function setCaptureSamplerate(rate: number) {
 
 let lastDecodeAt = 0
 let lastCaptureId = -1
+let lastDecodedId = -1
 let lastState = ''
 let lastKeptCaptureId = -1
 let loadingFile = false
@@ -1145,6 +1195,9 @@ export async function pollStatus() {
     for (const c of listed) byIdx[c.index] = c
     set({ channels: overlayChannels(counts, byIdx) })
   }
+  // A repeating run brings a new capture on nearly every poll, which changes nothing but the samples.
+  const repeating = (s.frames ?? 0) > 0 && isBusy(s)
+  const sameRun = s.captureId === lastCaptureId || ((s.frames ?? 0) > 0 && isBusy(prev))
   const nextAnalog = s.analogChannels ?? []
   const curAnalog = get().analogChannels
   const analogChanged =
@@ -1156,11 +1209,11 @@ export async function pollStatus() {
         curAnalog[i].name !== a.name ||
         curAnalog[i].unit !== a.unit
     ) ||
-    (nextAnalog.length > 0 && s.captureId !== lastCaptureId)
+    (nextAnalog.length > 0 && !sameRun)
   if (analogChanged) {
     const ANALOG_PALETTE = ['#38bdf8', '#c084fc', '#4ade80', '#fb923c', '#f472b6', '#facc15']
     const merged: AnalogChannel[] = nextAnalog.map((a, i) => {
-      const prevA = s.captureId === lastCaptureId ? curAnalog[i] : undefined
+      const prevA = sameRun ? curAnalog.find((c) => c.index === a.index) : undefined
       return {
         index: a.index,
         name: a.name,
@@ -1175,8 +1228,12 @@ export async function pollStatus() {
   const newCapture = s.captureId !== lastCaptureId
   const finished = lastState !== s.state && (s.state === 'done' || s.state === 'error')
   const live = s.state === 'running' && performance.now() - lastDecodeAt > 1000
-  if (newCapture || finished || live) {
-    lastCaptureId = s.captureId
+  lastCaptureId = s.captureId
+  const decode = repeating
+    ? s.captureId !== lastDecodedId && !s.decoding && performance.now() - lastDecodeAt > 250
+    : newCapture || finished || live
+  if (decode) {
+    lastDecodedId = s.captureId
     lastDecodeAt = performance.now()
     void runDecoderCascade(get().decoders.map((d) => d.id))
   }
@@ -1199,6 +1256,7 @@ export async function pollStatus() {
     toast(`Kept ${fmtTime(s.pretriggerKept)} before the trigger (memory limit)`)
   }
   if (s.notice && s.notice !== prev.notice) toast(s.notice)
+  if (s.rejected && s.rejected !== prev.rejected) toast(`${s.rejected} Still using the previous settings.`)
   lastState = s.state
   if (get().follow && s.samples > 0) fit()
 }
@@ -1335,6 +1393,13 @@ export function setAnalogTrigger(slot: number, trigger: AnalogTrigger | null) {
     channels: channels.map((c) => (c.trigger && channelDevice(c.index) === slot ? { ...c, trigger: null } : c)),
     ...(pulseTrigger && channelDevice(pulseTrigger.channel) === slot ? { pulseTrigger: null } : {})
   })
+}
+
+/** Changes the input stage of one input of an oscilloscope. */
+export function setScopeChannel(slot: number, input: number, patch: Partial<ScopeChannel>) {
+  const analog = chosenDevices()[slot]?.analog
+  if (!analog?.scope) return
+  setDeviceOption(slot, { analog: { ...analog, scope: analog.scope.map((c, i) => (i === input ? { ...c, ...patch } : c)) } })
 }
 
 /** Chooses the inputs a device records as analog. A trigger on one that is switched off is removed. */

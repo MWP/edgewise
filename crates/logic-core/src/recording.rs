@@ -2,11 +2,11 @@
 //! record together, keeps them in step.
 
 use crate::capture::{unitsize_for_channels, Capture};
-use crate::devices::{AnalogTrigger, Driver};
-use crate::engine::{AcqState, Status};
-use crate::trigger::{pretrigger_samples, Feeder, PulseTrigger, TriggerTerm, PRETRIGGER_CAP_BYTES};
+use crate::devices::{AnalogTrigger, BlockRequest, BlockState, Driver};
+use crate::engine::{self, AcqState, DeviceStart, Status};
+use crate::trigger::{pretrigger_samples, Feeder, PRETRIGGER_CAP_BYTES};
 use parking_lot::{Condvar, Mutex};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -45,13 +45,38 @@ struct Gate {
     covered_from: f64,
 }
 
+/// Reaches a recording under way.
+#[derive(Default)]
+pub(crate) struct Control {
+    pub stop: AtomicBool,
+    /// Ends only the block under way, on a device that records into its own memory.
+    interrupt: AtomicBool,
+    /// New settings and pre-trigger share for a repeating run.
+    next: Mutex<Option<(DeviceStart, f64)>>,
+}
+
+impl Control {
+    pub fn stop(&self) {
+        self.stop.store(true, Ordering::SeqCst);
+        self.interrupt.store(true, Ordering::SeqCst);
+    }
+
+    pub fn change(&self, settings: DeviceStart, pretrigger: f64) {
+        *self.next.lock() = Some((settings, pretrigger));
+        self.interrupt.store(true, Ordering::SeqCst);
+    }
+}
+
+/// Shows a capture in place of the one before.
+pub(crate) type Publish = Box<dyn Fn(Arc<Capture>) + Send>;
+
 /// Devices recording together. Nothing is kept until every streaming device delivers samples,
 /// so that one uploading its firmware doesn't leave the others with a long head start.
 pub(crate) struct Group {
     epoch: Instant,
     gate: Mutex<Gate>,
     opened: Condvar,
-    stops: Vec<Arc<AtomicBool>>,
+    controls: Vec<Arc<Control>>,
     out_of_memory: AtomicBool,
     /// Whether to say that no trigger was possible any more; not after a stop by the user.
     tell_lost: AtomicBool,
@@ -60,7 +85,7 @@ pub(crate) struct Group {
 impl Group {
     /// `streaming[i]` is false for a device that fills its own memory first and sends it afterwards.
     /// `hunting[i]` is true for a device with trigger conditions; the first one met starts all devices.
-    pub fn new(streaming: Vec<bool>, hunting: Vec<bool>, stops: Vec<Arc<AtomicBool>>) -> Group {
+    pub fn new(streaming: Vec<bool>, hunting: Vec<bool>, controls: Vec<Arc<Control>>) -> Group {
         Group {
             epoch: Instant::now(),
             gate: Mutex::new(Gate {
@@ -74,7 +99,7 @@ impl Group {
                 hunting,
             }),
             opened: Condvar::new(),
-            stops,
+            controls,
             out_of_memory: AtomicBool::new(false),
             tell_lost: AtomicBool::new(false),
         }
@@ -84,9 +109,9 @@ impl Group {
         self.gate.lock().shot
     }
 
-    /// Reports a trigger; returns the moment that counts, and whether it is this one. None if
+    /// Reports a trigger of device `i`; returns the moment that counts, and whether it is this one. None if
     /// some device wasn't recording yet, so that every device holds the trigger.
-    fn fire(&self, moment: f64) -> Option<(f64, bool)> {
+    fn fire(&self, i: usize, moment: f64) -> Option<(f64, bool)> {
         let mut gate = self.gate.lock();
         if let Shot::Fired(t) = gate.shot {
             return Some((t, false));
@@ -95,6 +120,10 @@ impl Group {
             return None;
         }
         gate.shot = Shot::Fired(moment);
+        // One still waiting for its own trigger records right away instead.
+        for (_, c) in self.controls.iter().enumerate().filter(|(j, _)| *j != i) {
+            c.interrupt.store(true, Ordering::SeqCst);
+        }
         self.opened.notify_all();
         Some((moment, true))
     }
@@ -104,6 +133,15 @@ impl Group {
         let mut gate = self.gate.lock();
         gate.uncovered[i] = false;
         gate.covered_from = gate.covered_from.max(from);
+        self.opened.notify_all();
+    }
+
+    /// Waits until every streaming device keeps samples, so that a trigger counts for all of them.
+    fn wait_covered(&self, stop: &AtomicBool) {
+        let mut gate = self.gate.lock();
+        while gate.uncovered.contains(&true) && !stop.load(Ordering::Relaxed) {
+            self.opened.wait_for(&mut gate, Duration::from_millis(50));
+        }
     }
 
     /// For a device that fills its own memory: waits for another one's trigger. False if there won't be one.
@@ -136,10 +174,10 @@ impl Group {
         gate.waiting[i] = false;
         let first = *gate.first.get_or_insert_with(Instant::now);
         if first.elapsed() > SILENT_AFTER {
-            for j in 0..self.stops.len() {
+            for j in 0..self.controls.len() {
                 if std::mem::take(&mut gate.waiting[j]) {
                     gate.silent[j] = true;
-                    self.stops[j].store(true, Ordering::Relaxed);
+                    self.controls[j].stop();
                 }
             }
         }
@@ -157,8 +195,8 @@ impl Group {
         gate.hunting[i] = false;
         if gate.shot == Shot::Waiting && !gate.hunting.contains(&true) {
             gate.shot = Shot::Lost;
-            self.tell_lost.store(!self.stops[i].load(Ordering::Relaxed) || gate.silent[i], Ordering::Relaxed);
-            self.stops.iter().for_each(|s| s.store(true, Ordering::Relaxed));
+            self.tell_lost.store(!self.controls[i].stop.load(Ordering::Relaxed) || gate.silent[i], Ordering::Relaxed);
+            self.controls.iter().for_each(|c| c.stop());
             self.opened.notify_all();
         }
     }
@@ -229,30 +267,39 @@ pub(crate) struct Recording {
     pub driver: Box<dyn Driver>,
     pub capture: Arc<Capture>,
     pub channels: usize,
-    pub samplerate: u64,
-    pub sample_limit: u64,
-    pub trigger: Vec<TriggerTerm>,
-    pub pulse_trigger: Option<PulseTrigger>,
+    pub settings: DeviceStart,
     /// With the position of its channel among the recorded ones.
     pub analog_trigger: Option<(usize, AnalogTrigger)>,
     pub pretrigger: f64,
     pub pretrigger_time: f64,
     pub status: Arc<Mutex<Status>>,
-    pub stop: Arc<AtomicBool>,
+    pub control: Arc<Control>,
     pub member: Option<Member>,
+    /// Set for a repeating run.
+    pub publish: Option<Publish>,
 }
+
+/// Shortest time between the captures of a repeating run; the screen doesn't show more.
+const FRAME_TIME: Duration = Duration::from_millis(45);
 
 impl Recording {
     /// Blocks until the capture is complete, stopped or failed.
     pub fn run(mut self) {
+        if self.driver.block_mode() {
+            let res = self.record_blocks();
+            if let Some(m) = &self.member {
+                m.group.leave(m.index);
+            }
+            return self.finish(res, false);
+        }
         let unit = unitsize_for_channels(self.channels);
-        let rate = self.samplerate;
+        let rate = self.settings.samplerate;
         let analog = self.capture.analog_snapshot();
         // Memory per digital sample, with the analog samples spread over them.
         let bytes = unit + (4.0 * analog.channel_count() as f64 / analog.timing().step).ceil() as usize;
         let (mut pre_samples, mut capped) = pretrigger_samples(self.pretrigger_time, rate, bytes);
         let member = self.member.as_ref();
-        let hunts = !self.trigger.is_empty() || self.pulse_trigger.is_some() || self.analog_trigger.is_some();
+        let hunts = self.hunts();
         // A device that fills its own memory begins with another one's trigger, unless it has conditions itself.
         let starts_late = member.is_some_and(|m| !m.streaming && !hunts && m.group.shot() != Shot::Unused);
         let follows = member.is_some_and(|m| m.group.shot() != Shot::Unused) && !starts_late;
@@ -262,13 +309,13 @@ impl Recording {
             capped |= pre_samples > room;
             pre_samples = pre_samples.min(room);
         }
-        let capped = capped && self.sample_limit == 0;
+        let capped = capped && self.settings.sample_limit == 0;
         let feeder = RefCell::new(Feeder::with_pulse(
             self.capture.clone(),
             unit,
-            self.sample_limit,
-            &self.trigger,
-            self.pulse_trigger.as_ref(),
+            self.settings.sample_limit,
+            &self.settings.trigger,
+            self.settings.pulse_trigger.as_ref(),
             self.pretrigger,
             pre_samples,
         ));
@@ -279,7 +326,7 @@ impl Recording {
             feeder.borrow_mut().follow_others(slack as usize);
         }
         let status = &self.status;
-        let stop = &self.stop;
+        let stop = &self.control.stop;
         let mut clock = Clock::new((1.0 + member.map_or(0.0, |m| m.ppm) / 1e6) / rate as f64, f64::INFINITY);
         if let Some(m) = member.filter(|m| !m.streaming) {
             m.group.wait_open(stop);
@@ -332,7 +379,7 @@ impl Recording {
                             loop {
                                 let Some(i) = f.find(d, from) else { break None };
                                 let at = seen + i as u64;
-                                match m.group.fire(clock.moment(at)) {
+                                match m.group.fire(m.index, clock.moment(at)) {
                                     Some((_, true)) => break Some((at, true)),
                                     Some((t, false)) => break Some((clock.index(t), false)),
                                     None => from = i + 1,
@@ -383,10 +430,20 @@ impl Recording {
                 res = Err(format!("Sent nothing for {} s, so the capture went on without it", SILENT_AFTER.as_secs()));
             }
         }
-        let mut st = status.lock();
+        self.finish(res, out_of_memory);
+    }
+
+    fn hunts(&self) -> bool {
+        !self.settings.trigger.is_empty() || self.settings.pulse_trigger.is_some() || self.analog_trigger.is_some()
+    }
+
+    fn finish(&self, res: Result<(), String>, out_of_memory: bool) {
+        let lost = |m: &Member| m.group.shot() == Shot::Lost && m.group.tell_lost.load(Ordering::Relaxed);
+        let mut st = self.status.lock();
+        st.armed_at = None;
         if out_of_memory {
             st.notice = Some(OUT_OF_MEMORY.into());
-        } else if hunts && member.is_some_and(|m| m.group.shot() == Shot::Lost && m.group.tell_lost.load(Ordering::Relaxed)) {
+        } else if self.hunts() && self.member.as_ref().is_some_and(lost) {
             st.notice = Some(NO_TRIGGER_LEFT.into());
         }
         match res {
@@ -400,12 +457,109 @@ impl Recording {
             }
         }
     }
+
+    /// For a device that records into its own memory with its own trigger: one block, or in a
+    /// repeating run one after another until stopped.
+    fn record_blocks(&mut self) -> Result<(), String> {
+        let hunts = self.hunts();
+        let Recording { driver, capture, channels, settings, pretrigger, status, control, member, publish, .. } = self;
+        let member = member.as_ref();
+        if let Some(m) = member {
+            m.group.wait_open(&control.stop);
+            if hunts {
+                m.group.wait_covered(&control.stop);
+            } else if m.group.shot() != Shot::Unused {
+                status.lock().state = AcqState::Waiting;
+                if !m.group.wait_fired(&control.stop) {
+                    return Ok(());
+                }
+            }
+        }
+        let progress = |m: &str| status.lock().message = m.to_string();
+        loop {
+            // Cleared before looking, so that whatever happens from here on ends the block below.
+            control.interrupt.store(false, Ordering::SeqCst);
+            if control.stop.load(Ordering::SeqCst) {
+                return Ok(());
+            }
+            let new = control.next.lock().take();
+            if let Some((new, pre)) = new {
+                let checked = engine::prepare(&mut **driver, &new, pre);
+                if checked.is_ok() {
+                    (*settings, *pretrigger) = (new, pre);
+                } else {
+                    engine::prepare(&mut **driver, settings, *pretrigger)?;
+                }
+                let mut st = status.lock();
+                st.rejected = checked.err();
+                st.armed_at = None;
+            }
+            let fired = member.is_some_and(|m| matches!(m.group.shot(), Shot::Fired(_)));
+            let mut now = settings.clone();
+            if fired {
+                now.trigger.clear();
+                now.pulse_trigger = None;
+                now.analog.iter_mut().for_each(|a| a.trigger = None);
+            }
+            let request = BlockRequest { settings: &now, pretrigger: if fired { 0.0 } else { *pretrigger } };
+            // On the computer's clock: the first sample, and the trigger with what the others made of it.
+            let first = Cell::new(None);
+            let trigger = Cell::new(None);
+            let on = |s: BlockState| {
+                if let Some(m) = member {
+                    let t = m.group.seconds();
+                    match s {
+                        BlockState::Started => first.set(Some(t)),
+                        BlockState::Triggered => trigger.set(Some((t, m.group.fire(m.index, t)))),
+                        BlockState::Armed => {}
+                    }
+                }
+                let mut st = status.lock();
+                let waiting = s == BlockState::Armed;
+                if st.frames > 0 {
+                    // Waiting for a moment between captures is not worth showing.
+                    st.armed_at = waiting.then(Instant::now);
+                } else {
+                    st.state = if waiting { AcqState::Waiting } else { AcqState::Running };
+                }
+            };
+            let started = Instant::now();
+            let Some(block) = driver.capture_block(&request, &control.interrupt, &on, &progress)? else { continue };
+            // Too early for the others, so it can't have been the common trigger.
+            if matches!(trigger.get(), Some((_, None))) {
+                continue;
+            }
+            let shown = if publish.is_some() { engine::new_capture(&**driver, now.samplerate).0 } else { capture.clone() };
+            for (ch, samples) in block.analog.iter().enumerate() {
+                shown.append_analog(ch, samples);
+            }
+            shown.append(&block.digital);
+            let own = !matches!(trigger.get(), Some((_, Some((_, false)))));
+            shown.set_trigger(block.trigger.filter(|_| own));
+            if let Some(m) = member {
+                let period = (1.0 + m.ppm / 1e6) / now.samplerate as f64;
+                *m.began.lock() = trigger.get().zip(block.trigger).map(|((t, _), at)| t - at as f64 * period).or(first.get());
+            }
+            let Some(publish) = publish else { return Ok(()) };
+            debug_assert_eq!(*channels, driver.channels());
+            publish(shown);
+            {
+                let mut st = status.lock();
+                st.frames += 1;
+                st.state = AcqState::Running;
+                st.armed_at = None;
+            }
+            while started.elapsed() < FRAME_TIME && !control.interrupt.load(Ordering::Relaxed) {
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        }
+    }
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use super::*;
-    use crate::trigger::Condition;
+    use crate::trigger::{Condition, TriggerTerm};
 
     const RATE: u64 = 1_000_000;
 
@@ -457,17 +611,17 @@ mod tests {
     const PLAIN: Setup = Setup { starts_after: 0.0, block: 2_000, latency_ms: 1, memory: None, ends_after: None, trigger: None, rate: RATE };
 
     fn run(setups: &[Setup], limit_s: f64, pre: f64) -> Vec<(Arc<Capture>, Status, Option<f64>)> {
-        let stops: Vec<Arc<AtomicBool>> = setups.iter().map(|_| Arc::default()).collect();
+        let controls: Vec<Arc<Control>> = setups.iter().map(|_| Arc::default()).collect();
         let group = Arc::new(Group::new(
             setups.iter().map(|s| s.memory.is_none()).collect(),
             setups.iter().map(|s| s.trigger.is_some()).collect(),
-            stops.clone(),
+            controls.clone(),
         ));
         let threads: Vec<_> = setups
             .iter()
-            .zip(stops)
+            .zip(controls)
             .enumerate()
-            .map(|(index, (s, stop))| {
+            .map(|(index, (s, control))| {
                 let (capture, status, began) = (Arc::new(Capture::new(s.rate, 64)), Arc::<Mutex<Status>>::default(), Arc::<Mutex<Option<f64>>>::default());
                 let r = Recording {
                     driver: Box::new(Ticker {
@@ -481,15 +635,18 @@ mod tests {
                     }),
                     capture: capture.clone(),
                     channels: 64,
-                    samplerate: s.rate,
-                    sample_limit: (limit_s * s.rate as f64) as u64,
-                    trigger: s.trigger.iter().map(|&channel| TriggerTerm { channel, condition: Condition::Rising }).collect(),
-                    pulse_trigger: None,
+                    settings: DeviceStart {
+                        samplerate: s.rate,
+                        sample_limit: (limit_s * s.rate as f64) as u64,
+                        trigger: s.trigger.iter().map(|&channel| TriggerTerm { channel, condition: Condition::Rising }).collect(),
+                        ..Default::default()
+                    },
                     analog_trigger: None,
                     pretrigger: pre,
                     pretrigger_time: 0.0,
                     status: status.clone(),
-                    stop,
+                    control,
+                    publish: None,
                     member: Some(Member { group: group.clone(), index, began: began.clone(), streaming: s.memory.is_none(), ppm: 0.0 }),
                 };
                 let t = std::thread::spawn(move || r.run());
@@ -504,6 +661,59 @@ mod tests {
                 (c, s, b)
             })
             .collect()
+    }
+
+    /// Finishes two blocks and fails in the third.
+    struct Unplugged(u8);
+
+    impl Driver for Unplugged {
+        fn channels(&self) -> usize {
+            8
+        }
+        fn block_mode(&self) -> bool {
+            true
+        }
+        fn capture_block(
+            &mut self,
+            _: &BlockRequest,
+            _: &AtomicBool,
+            on: &dyn Fn(BlockState),
+            _: &dyn Fn(&str),
+        ) -> Result<Option<crate::devices::Block>, String> {
+            on(BlockState::Started);
+            self.0 += 1;
+            if self.0 == 3 {
+                return Err("unplugged".into());
+            }
+            Ok(Some(crate::devices::Block { digital: vec![self.0; 100], analog: vec![], trigger: None }))
+        }
+        fn acquire(&mut self, _: u64, _: &mut dyn FnMut(&[u8]) -> bool, _: &AtomicBool, _: &dyn Fn(&str)) -> Result<(), String> {
+            unreachable!()
+        }
+    }
+
+    #[test]
+    fn a_repeating_run_ends_with_the_device_error() {
+        let (status, seen) = (Arc::<Mutex<Status>>::default(), Arc::<Mutex<Vec<(u64, u64)>>>::default());
+        let shown = seen.clone();
+        let empty = Arc::new(Capture::new(RATE, 8));
+        Recording {
+            driver: Box::new(Unplugged(0)),
+            capture: empty.clone(),
+            channels: 8,
+            settings: DeviceStart { samplerate: RATE, ..Default::default() },
+            analog_trigger: None,
+            pretrigger: 0.0,
+            pretrigger_time: 0.0,
+            status: status.clone(),
+            control: Arc::default(),
+            member: None,
+            publish: Some(Box::new(move |c| shown.lock().push((c.snapshot().get(0), c.len())))),
+        }
+        .run();
+        assert_eq!((&*seen.lock(), empty.len()), (&vec![(1, 100), (2, 100)], 0));
+        let st = status.lock();
+        assert_eq!((st.state.clone(), st.message.as_str(), st.frames), (AcqState::Error, "unplugged", 2));
     }
 
     /// Most a loaded computer may delay blocks, in microseconds.

@@ -40,6 +40,20 @@ Both demo devices SHALL offer their two analog signals at the digital rate, 100 
 - **WHEN** only A1 of the demo device is chosen, at 100 kS/s, and a capture is made at 20 MS/s
 - **THEN** the capture has the 500 Hz sine as its only analog channel, with one sample for every 200 digital ones
 
+### Requirement: Oscilloscope inputs
+For a device with adjustable analog inputs, the menu for analog inputs SHALL offer for each input being recorded its range in volts per division, its coupling (DC, AC or ground) and the attenuation of its probe (×1, ×10 or ×100). Ranges, trigger levels and measured voltages SHALL all count at the tip of the probe. The settings SHALL be kept per device and across launches. A start with a range the device doesn't have SHALL fail with a message. When not every number of analog inputs fits at a rate, Start SHALL be disabled and say how many do.
+
+#### Scenario: Probe changes the range shown
+- **WHEN** an input is set to 500 mV per division and its probe is changed from ×1 to ×10
+- **THEN** its range reads 5 V per division
+
+### Requirement: Demo oscilloscope
+The system SHALL provide a demo oscilloscope with the demo device's eight digital channels and two analog signals, a memory of 500,000 samples, its own trigger, and sample rates from 1 to 200 MS/s, the fastest with one analog input only. It SHALL measure in 8-bit steps, 25 to a division, and cut off what lies outside that range.
+
+#### Scenario: Range too small
+- **WHEN** the sine between 0.15 and 3.15 V is captured at 200 mV per division with a ×1 probe
+- **THEN** it is cut off at about 1 V
+
 ### Requirement: Choice of digital channels
 For a device that can record any set of its digital channels but not always all of them, the same menu SHALL switch each channel on or off and show how many fit next to the chosen analog inputs at the chosen rates. With more switched on, or no channel at all, Start SHALL be disabled and give the reason; the system SHALL NOT switch channels off by itself. At the limit, the remaining channels SHALL NOT be selectable. The choice SHALL be kept per device and across launches. Switching off a channel that has a trigger SHALL remove the trigger and tell the user. Without digital channels, the analog rate SHALL time the capture and the digital sample rate SHALL be disabled.
 

@@ -16,7 +16,7 @@ use crate::pipeline::{self, PipelineSpec, PipelineTraceReport};
 use crate::session::{EdgewiseSession, SegmentRuleMode};
 use crate::set;
 use crate::sim::{self, BusFormat, BusSpan, SimInspectResult, SimulationData, SimulationMeta, StateSpan};
-use crate::recording::{Group, Member, Recording};
+use crate::recording::{Control, Group, Member, Publish, Recording};
 use crate::timeline::{self, join_channel, split_analog, split_channel, Part, Placement, Timeline, ANALOG_PER_DEVICE, MAX_DEVICES};
 use crate::trigger::{PulseTrigger, TriggerTerm};
 use parking_lot::{Mutex, RwLock};
@@ -55,6 +55,10 @@ pub struct StartOptions {
     /// With none, the capture is timed at the analog rate, which `samplerate` must then be.
     #[serde(default)]
     pub digital: Option<Vec<u8>>,
+    /// Record again and again until stopped, each capture replacing the one before.
+    /// Only for a single device that records into its own memory.
+    #[serde(default)]
+    pub repeat: bool,
     /// Two or more devices to record together. Each brings its own settings, so the
     /// single-device ones above are ignored except for the pre-trigger share and time.
     #[serde(default)]
@@ -140,6 +144,13 @@ pub struct Status {
     pub notice: Option<String>,
     /// Active non-destructive glitch filter minimum pulse width in samples (0 = off).
     pub glitch_filter: u64,
+    /// Captures a repeating run has finished; 0 for a single one.
+    pub frames: u64,
+    /// Why a repeating run kept its previous settings instead of the last ones it was given.
+    pub rejected: Option<String>,
+    /// Since when a repeating run waits for a trigger.
+    #[serde(skip)]
+    pub(crate) armed_at: Option<std::time::Instant>,
     /// Digital channels the capture recorded, when they aren't all, by number in the whole capture.
     pub recorded: Option<Vec<u8>>,
     /// Synchronized analog channels attached to the active capture.
@@ -231,8 +242,8 @@ pub struct DecoderFrames {
 
 #[cfg(not(target_arch = "wasm32"))]
 struct Acquisition {
-    /// Stop flag and thread of each device.
-    runs: Vec<(Arc<AtomicBool>, JoinHandle<()>)>,
+    runs: Vec<(Arc<Control>, JoinHandle<()>)>,
+    repeat: bool,
 }
 
 /// One device's recording, or the only capture there is.
@@ -296,15 +307,18 @@ fn clock_device(rates: impl Iterator<Item = u64>) -> usize {
 #[cfg(not(target_arch = "wasm32"))]
 impl Acquisition {
     fn stop(self) {
-        self.runs.iter().for_each(|(stop, _)| stop.store(true, Ordering::Relaxed));
+        self.runs.iter().for_each(|(control, _)| control.stop());
         for (_, thread) in self.runs {
             let _ = thread.join();
         }
     }
 }
 
+/// Waiting for a trigger between the captures of a repeating run is shown after this long.
+const SHOW_WAITING: std::time::Duration = std::time::Duration::from_millis(500);
+
 /// An empty capture for a device's channels, and how many digital ones it has.
-fn new_capture(driver: &dyn devices::Driver, samplerate: u64) -> (Arc<Capture>, usize) {
+pub(crate) fn new_capture(driver: &dyn devices::Driver, samplerate: u64) -> (Arc<Capture>, usize) {
     let channels = driver.channels();
     let cap = Arc::new(Capture::new(samplerate, channels));
     cap.set_recorded(driver.recorded());
@@ -316,6 +330,20 @@ fn new_capture(driver: &dyn devices::Driver, samplerate: u64) -> (Arc<Capture>, 
         }
     }
     (cap, channels)
+}
+
+/// Hands the settings to the driver, and refuses what it can't do. Returns the analog trigger.
+pub(crate) fn prepare(driver: &mut dyn devices::Driver, d: &DeviceStart, pretrigger: f64) -> Result<Option<(usize, devices::AnalogTrigger)>, String> {
+    driver.prepare(d)?;
+    check_trigger(driver, &d.trigger, d.pulse_trigger.as_ref())?;
+    let analog = analog_trigger(driver, d)?;
+    if driver.block_mode() {
+        driver.check_block(&devices::BlockRequest { settings: d, pretrigger })?;
+    }
+    if let Some(v) = d.voltage_threshold {
+        driver.set_voltage_threshold(v);
+    }
+    Ok(analog)
 }
 
 /// Refuses a trigger on a channel that won't be recorded.
@@ -395,9 +423,9 @@ pub struct Engine {
     #[cfg(feature = "hardware")]
     sigrok_devices: Mutex<Vec<sigrok::SigrokDevice>>,
     /// Never empty; more than one after recording from several devices.
-    parts: Mutex<Vec<Recorded>>,
+    parts: Arc<Mutex<Vec<Recorded>>>,
     glitch_filter_samples: AtomicU64,
-    capture_id: AtomicU64,
+    capture_id: Arc<AtomicU64>,
     #[cfg(not(target_arch = "wasm32"))]
     acq: Mutex<Option<Acquisition>>,
     status: Arc<Mutex<Status>>,
@@ -426,9 +454,9 @@ impl Engine {
             sigrok_cli: Mutex::new(None),
             #[cfg(feature = "hardware")]
             sigrok_devices: Mutex::new(Vec::new()),
-            parts: Mutex::new(vec![Recorded::new(String::new(), initial, status.clone(), 0.0)]),
+            parts: Arc::new(Mutex::new(vec![Recorded::new(String::new(), initial, status.clone(), 0.0)])),
             glitch_filter_samples: AtomicU64::new(0),
-            capture_id: AtomicU64::new(0),
+            capture_id: Arc::default(),
             #[cfg(not(target_arch = "wasm32"))]
             acq: Mutex::new(None),
             status,
@@ -664,13 +692,12 @@ impl Engine {
             return self.start_together(opts);
         }
         let mut driver = self.open_device(&opts.device_id)?;
-        if let Some(v) = opts.voltage_threshold {
-            driver.set_voltage_threshold(v);
+        if opts.repeat && !driver.block_mode() {
+            return Err("This device can't repeat captures".into());
         }
+        let settings = opts.single();
         driver.set_sample_limit(opts.sample_limit);
-        driver.prepare(&opts.single())?;
-        check_trigger(&*driver, &opts.trigger, opts.pulse_trigger.as_ref())?;
-        let analog_trigger = analog_trigger(&*driver, &opts.single())?;
+        let analog_trigger = prepare(&mut *driver, &settings, opts.pretrigger)?;
         let (cap, channels) = new_capture(&*driver, opts.samplerate);
         self.replace_capture(cap.clone());
         {
@@ -679,28 +706,42 @@ impl Engine {
             st.message.clear();
             st.pretrigger_kept = None;
             st.notice = None;
+            st.frames = 0;
+            st.rejected = None;
+            st.armed_at = None;
         }
-        let stop = Arc::new(AtomicBool::new(false));
+        let publish = opts.repeat.then(|| {
+            let (parts, id) = (self.parts.clone(), self.capture_id.clone());
+            let publish: Publish = Box::new(move |capture| {
+                if let Some(p) = parts.lock().first_mut() {
+                    p.raw = capture.clone();
+                    p.capture = capture;
+                }
+                id.fetch_add(1, Ordering::Relaxed);
+            });
+            publish
+        });
         self.run(vec![Recording {
             driver,
             capture: cap,
             channels,
-            samplerate: opts.samplerate,
-            sample_limit: opts.sample_limit,
-            trigger: opts.trigger,
-            pulse_trigger: opts.pulse_trigger,
+            settings,
             analog_trigger,
             pretrigger: opts.pretrigger,
             pretrigger_time: opts.pretrigger_time,
             status: self.status.clone(),
-            stop,
+            control: Arc::default(),
             member: None,
+            publish,
         }])
     }
 
     fn start_together(&self, opts: StartOptions) -> Result<(), String> {
         if cfg!(target_arch = "wasm32") {
             return Err("Recording from several devices needs the desktop app".into());
+        }
+        if opts.repeat {
+            return Err("Only a single device can repeat captures".into());
         }
         let devs = opts.devices;
         if devs.len() > MAX_DEVICES {
@@ -713,45 +754,39 @@ impl Engine {
         let mut drivers = Vec::new();
         for d in &devs {
             let mut driver = self.open_device(&d.device_id).map_err(|e| format!("{}: {e}", d.name))?;
-            if let Some(v) = d.voltage_threshold {
-                driver.set_voltage_threshold(v);
-            }
             let streaming = !driver.is_buffered();
             // Streaming devices send some samples that aren't kept, so only the feeder counts those.
             driver.set_sample_limit(if streaming { 0 } else { d.sample_limit });
-            driver.prepare(d).and_then(|()| check_trigger(&*driver, &d.trigger, d.pulse_trigger.as_ref())).map_err(|e| format!("{}: {e}", d.name))?;
+            let analog_trigger = prepare(&mut *driver, d, opts.pretrigger).map_err(|e| format!("{}: {e}", d.name))?;
             if driver.analog_channels().len() > ANALOG_PER_DEVICE {
                 return Err(format!("{} has too many analog channels to record with others", d.name));
             }
-            let analog_trigger = analog_trigger(&*driver, d).map_err(|e| format!("{}: {e}", d.name))?;
             drivers.push((driver, streaming, analog_trigger));
         }
-        let stops: Vec<Arc<AtomicBool>> = devs.iter().map(|_| Arc::default()).collect();
+        let controls: Vec<Arc<Control>> = devs.iter().map(|_| Arc::default()).collect();
         let group = Arc::new(Group::new(
             drivers.iter().map(|d| d.1).collect(),
             devs.iter().zip(&drivers).map(|(d, (_, _, a))| !d.trigger.is_empty() || d.pulse_trigger.is_some() || a.is_some()).collect(),
-            stops.clone(),
+            controls.clone(),
         ));
         let mut parts = Vec::new();
         let mut runs = Vec::new();
-        for (index, ((d, (driver, streaming, analog_trigger)), stop)) in devs.into_iter().zip(drivers).zip(stops).enumerate() {
+        for (index, ((d, (driver, streaming, analog_trigger)), control)) in devs.into_iter().zip(drivers).zip(controls).enumerate() {
             let (cap, channels) = new_capture(&*driver, d.samplerate);
             let status = Arc::new(Mutex::new(Status { state: AcqState::Starting, ..Status::default() }));
-            let part = Recorded::new(d.name, cap.clone(), status.clone(), d.ppm);
+            let part = Recorded::new(d.name.clone(), cap.clone(), status.clone(), d.ppm);
             runs.push(Recording {
                 driver,
                 capture: cap,
                 channels,
-                samplerate: d.samplerate,
-                sample_limit: d.sample_limit,
-                trigger: d.trigger,
-                pulse_trigger: d.pulse_trigger,
                 analog_trigger,
                 pretrigger: opts.pretrigger,
                 pretrigger_time: opts.pretrigger_time,
                 status,
-                stop,
+                control,
                 member: Some(Member { group: group.clone(), index, began: part.began.clone(), streaming, ppm: d.ppm }),
+                settings: d,
+                publish: None,
             });
             parts.push(part);
         }
@@ -762,12 +797,12 @@ impl Engine {
     fn run(&self, recordings: Vec<Recording>) -> Result<(), String> {
         #[cfg(not(target_arch = "wasm32"))]
         {
-            let mut acq = Acquisition { runs: Vec::new() };
+            let mut acq = Acquisition { runs: Vec::new(), repeat: recordings.iter().any(|r| r.publish.is_some()) };
             for r in recordings {
-                let stop = r.stop.clone();
+                let control = r.control.clone();
                 let thread = std::thread::Builder::new().name("acquisition".into()).spawn(move || r.run());
                 match thread {
-                    Ok(t) => acq.runs.push((stop, t)),
+                    Ok(t) => acq.runs.push((control, t)),
                     Err(e) => {
                         acq.stop();
                         return Err(e.to_string());
@@ -779,6 +814,17 @@ impl Engine {
         #[cfg(target_arch = "wasm32")]
         recordings.into_iter().for_each(Recording::run);
         Ok(())
+    }
+
+    /// New settings for a repeating run, used from its next capture on. Those the device can't
+    /// do are left out and explained in `Status::rejected`. Ignored when nothing repeats.
+    pub fn update(&self, opts: StartOptions) {
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(a) = self.acq.lock().as_ref().filter(|a| a.repeat) {
+            a.runs[0].0.change(opts.single(), opts.pretrigger);
+        }
+        #[cfg(target_arch = "wasm32")]
+        let _ = opts;
     }
 
     pub fn stop(&self) {
@@ -816,6 +862,9 @@ impl Engine {
     pub fn status(&self) -> Status {
         let (t, lead) = self.timeline_and_lead();
         let mut st = if t.parts.len() == 1 { self.status.lock().clone() } else { self.joint_status(&t, lead) };
+        if st.state == AcqState::Running && st.armed_at.is_some_and(|t| t.elapsed() > SHOW_WAITING) {
+            st.state = AcqState::Waiting;
+        }
         st.samples = t.len();
         st.samplerate = t.samplerate;
         st.channels = t.parts[0].snap.meta.channels;
@@ -2300,6 +2349,7 @@ mod tests {
             voltage_threshold: None,
             analog: None,
             digital: None,
+            repeat: false,
             devices: vec![],
         };
         e.start(opts).unwrap();
@@ -2324,6 +2374,7 @@ mod tests {
             voltage_threshold: None,
             analog: None,
             digital: None,
+            repeat: false,
             devices: vec![],
         }
     }
@@ -2379,7 +2430,7 @@ mod tests {
         let before: Vec<String> = e.list_devices().into_iter().map(|d| d.id).collect();
         let after: Vec<String> = e.rescan_devices().into_iter().map(|d| d.id).collect();
         assert_eq!(before, after);
-        assert_eq!(after[after.len() - 2..], [devices::demo::ID, devices::demo::SECOND_ID]);
+        assert_eq!(after[after.len() - 3..], [devices::demo::ID, devices::demo::SECOND_ID, devices::demo_scope::ID]);
         let st = e.sigrok_status();
         assert!(!st.found);
         assert_eq!(st.download.as_deref(), Some(sigrok::DOWNLOAD_PAGE));
@@ -2413,9 +2464,9 @@ esac"#,
         assert!(std::fs::read_to_string(&log).unwrap().contains("-d fx2lafw --scan"), "fx2lafw scanned too");
         let ids: Vec<String> = list.iter().map(|d| d.id.clone()).collect();
         let n = ids.len();
-        assert_eq!(ids[n - 3..], ["sigrok:ols:/dev/ttyACM0", devices::demo::ID, devices::demo::SECOND_ID]);
-        assert!(ids[..n - 3].iter().all(|i| i.starts_with("fx2:") || i.starts_with("saleae:")));
-        assert_eq!(list[n - 2].default_samplerate, 20_000_000);
+        assert_eq!(ids[n - 4..], ["sigrok:ols:/dev/ttyACM0", devices::demo::ID, devices::demo::SECOND_ID, devices::demo_scope::ID]);
+        assert!(ids[..n - 4].iter().all(|i| i.starts_with("fx2:") || i.starts_with("saleae:")));
+        assert_eq!(list[n - 3].default_samplerate, 20_000_000);
 
         for _ in 0..3 {
             let again: Vec<String> = e.list_devices().into_iter().map(|d| d.id).collect();
@@ -2480,6 +2531,7 @@ esac"#,
             voltage_threshold: None,
             analog: None,
             digital: None,
+            repeat: false,
             devices: vec![],
         };
         e.start(opts).unwrap();
@@ -2502,6 +2554,7 @@ esac"#,
             voltage_threshold: None,
             analog: None,
             digital: None,
+            repeat: false,
             devices: vec![],
         };
         e.start(opts).unwrap();
@@ -2529,6 +2582,7 @@ esac"#,
             voltage_threshold: None,
             analog: None,
             digital: None,
+            repeat: false,
             devices: vec![],
         };
         e.start(opts).unwrap();
@@ -2936,11 +2990,108 @@ $enddefinitions $end\n\
         StartOptions { devices, ..demo_opts(0) }
     }
 
+    fn scope_start(name: &str, seconds: f64, level: Option<f64>) -> DeviceStart {
+        let trigger = level.map(|level| devices::AnalogTrigger { channel: 1, rising: true, level });
+        let analog = devices::AnalogSettings { channels: vec![0, 1], samplerate: 0, trigger, scope: vec![] };
+        DeviceStart { analog: Some(analog), ..device(devices::demo_scope::ID, name, 5_000_000, seconds) }
+    }
+
+    fn until(e: &Engine, f: impl Fn(&Status) -> bool) -> Status {
+        let t = Instant::now();
+        loop {
+            let st = e.status();
+            if f(&st) {
+                return st;
+            }
+            assert!(t.elapsed().as_secs() < 10, "{st:?}");
+            std::thread::sleep(Duration::from_millis(3));
+        }
+    }
+
+    fn alone(d: DeviceStart, repeat: bool) -> StartOptions {
+        StartOptions { device_id: d.device_id, samplerate: d.samplerate, sample_limit: d.sample_limit, analog: d.analog, repeat, ..demo_opts(0) }
+    }
+
+    #[test]
+    fn a_device_with_its_own_trigger_records_one_block() {
+        let e = Engine::new();
+        e.start(alone(scope_start("", 0.001, Some(2.4)), false)).unwrap();
+        let st = wait_done(&e, Duration::from_secs(5));
+        assert_eq!((st.state, st.samples, st.trigger, st.frames), (AcqState::Done, 5_000, Some(500), 0), "{}", st.message);
+        assert!(e.analog_value_at(1, 499).unwrap() < 2.4 && e.analog_value_at(1, 500).unwrap() >= 2.4);
+        // A level that never comes is waited for until stopped.
+        e.start(alone(scope_start("", 0.001, Some(4.0)), false)).unwrap();
+        until(&e, |s| s.state == AcqState::Waiting);
+        std::thread::sleep(Duration::from_millis(100));
+        assert_eq!(e.status().state, AcqState::Waiting);
+        e.stop();
+        assert_eq!((e.status().state, e.status().samples), (AcqState::Done, 0));
+        // What the device can't do is refused before the last capture is replaced.
+        let id = e.status().capture_id;
+        assert!(e.start(alone(scope_start("", 1.0, None), false)).unwrap_err().contains("up to 500000"));
+        assert!(e.start(StartOptions { repeat: true, ..demo_opts(1000) }).unwrap_err().contains("can't repeat"));
+        assert_eq!(e.status().capture_id, id);
+    }
+
+    #[test]
+    fn a_repeating_run_replaces_whole_captures_and_takes_new_settings() {
+        let e = Engine::new();
+        let with = |seconds, level| alone(scope_start("", seconds, level), true);
+        e.start(with(0.001, Some(2.4))).unwrap();
+        let first = until(&e, |s| s.frames >= 1);
+        let third = until(&e, |s| s.frames >= 3);
+        assert!(third.capture_id > first.capture_id);
+        assert_eq!((third.state, third.samples, third.trigger), (AcqState::Running, 5_000, Some(500)));
+        // Refused settings leave the run as it was.
+        e.update(with(1.0, Some(2.4)));
+        let st = until(&e, |s| s.rejected.is_some());
+        assert!(st.rejected.unwrap().contains("up to 500000"));
+        until(&e, |s| s.frames >= st.frames + 2 && s.samples == 5_000);
+        e.update(StartOptions { samplerate: 1_000_000, ..with(0.0, Some(2.4)) });
+        e.update(StartOptions { samplerate: 1_000_000, sample_limit: 2_000, ..with(0.0, Some(2.4)) });
+        let st = until(&e, |s| s.samples == 2_000);
+        assert_eq!((st.samplerate, st.rejected, st.trigger), (1_000_000, None, Some(200)));
+        // No trigger for a while: shown as waiting, with the last capture still there.
+        e.update(StartOptions { samplerate: 1_000_000, sample_limit: 2_000, ..with(0.0, Some(4.0)) });
+        assert_eq!(until(&e, |s| s.state == AcqState::Waiting).samples, 2_000);
+        e.stop();
+        assert_eq!((e.status().state, e.status().samples), (AcqState::Done, 2_000));
+        e.start(demo_opts(1000)).unwrap();
+        assert_eq!(wait_done(&e, Duration::from_secs(5)).frames, 0);
+    }
+
+    #[test]
+    fn a_device_with_its_own_trigger_records_with_others() {
+        let e = Engine::new();
+        let demo = |trigger| DeviceStart { trigger, ..device(devices::demo::ID, "Demo", 20_000_000, 0.1) };
+        let rising = |channel| vec![TriggerTerm { channel, condition: crate::trigger::Condition::Rising }];
+        // Its own trigger starts the other device too.
+        e.start(together(vec![demo(vec![]), scope_start("Scope", 0.01, Some(2.4))])).unwrap();
+        let st = wait_done(&e, Duration::from_secs(10));
+        assert_eq!(st.state, AcqState::Done, "{}", st.message);
+        let at = st.trigger.unwrap();
+        let v = |back: u64| e.analog_value_at(17, at - back).unwrap();
+        assert!(v(8) < 2.4 && v(0) >= 2.4, "{} {}", v(8), v(0));
+        assert_eq!((st.devices[0].samples, st.devices[1].samples), (2_000_000, 50_000));
+        assert!((at as i64 - 200_000).abs() < 400_000, "{at}");
+        assert!(st.devices[1].start > 0.0 && st.devices[1].start < 2_000_000.0);
+        // The other one's trigger starts it, also while it waits for its own.
+        for level in [None, Some(4.0)] {
+            e.start(together(vec![demo(rising(7)), scope_start("Scope", 0.01, level)])).unwrap();
+            let st = wait_done(&e, Duration::from_secs(10));
+            assert_eq!((st.state, st.devices[1].samples), (AcqState::Done, 50_000), "{}", st.message);
+            let late = st.devices[1].start - st.trigger.unwrap() as f64;
+            assert!((-20_000.0..1_000_000.0).contains(&late), "{late} samples after the trigger");
+        }
+        let all = StartOptions { repeat: true, ..together(vec![demo(vec![]), scope_start("Scope", 0.01, None)]) };
+        assert!(e.start(all).unwrap_err().contains("single device"));
+    }
+
     #[test]
     fn only_the_chosen_channels_are_recorded() {
         let e = Engine::new();
         let first = DeviceStart { digital: Some(vec![0, 7]), ..device("demo", "One", 20_000_000, 0.02) };
-        let second = DeviceStart { digital: Some(vec![]), samplerate: 100_000, sample_limit: 2_000, analog: Some(devices::AnalogSettings { channels: vec![1], samplerate: 100_000, trigger: None }), ..device("demo-2", "Two", 5_000_000, 0.02) };
+        let second = DeviceStart { digital: Some(vec![]), samplerate: 100_000, sample_limit: 2_000, analog: Some(devices::AnalogSettings { channels: vec![1], samplerate: 100_000, trigger: None, scope: vec![] }), ..device("demo-2", "Two", 5_000_000, 0.02) };
         e.start(together(vec![first, second])).unwrap();
         let st = wait_done(&e, Duration::from_secs(10));
         assert_eq!(st.recorded, Some(vec![0, 7]));
@@ -2962,7 +3113,7 @@ $enddefinitions $end\n\
         let level = devices::AnalogTrigger { channel: 1, rising: true, level: 2.4 };
         for (rate, slack) in [(0, 0.01), (100_000, 0.06)] {
             let e = Engine::new();
-            let analog = Some(devices::AnalogSettings { channels: vec![0, 1], samplerate: rate, trigger: Some(level) });
+            let analog = Some(devices::AnalogSettings { channels: vec![0, 1], samplerate: rate, trigger: Some(level), scope: vec![] });
             let second = DeviceStart { analog, ..device("demo-2", "Two", 5_000_000, 0.02) };
             e.start(together(vec![device("demo", "One", 20_000_000, 0.02), second])).unwrap();
             let st = wait_done(&e, Duration::from_secs(10));
@@ -2974,7 +3125,7 @@ $enddefinitions $end\n\
         }
         let e = Engine::new();
         let both = |channels, trigger: Vec<TriggerTerm>| {
-            let analog = Some(devices::AnalogSettings { channels, samplerate: 0, trigger: Some(level) });
+            let analog = Some(devices::AnalogSettings { channels, samplerate: 0, trigger: Some(level), scope: vec![] });
             e.start(together(vec![DeviceStart { analog, trigger, ..device("demo", "One", 20_000_000, 0.01) }, device("demo-2", "Two", 5_000_000, 0.01)])).unwrap_err()
         };
         assert!(both(vec![1], vec![TriggerTerm { channel: 0, condition: crate::trigger::Condition::Rising }]).contains("not on both"));
@@ -2988,13 +3139,13 @@ $enddefinitions $end\n\
         let on = |channel| vec![TriggerTerm { channel, condition: crate::trigger::Condition::Rising }];
         let base = DeviceStart { digital: Some(vec![0, 7]), ..device("demo", "One", 20_000_000, 0.01) };
         assert_eq!(start(DeviceStart { trigger: on(3), ..base.clone() }), "One: The trigger uses D3, which isn't being recorded");
-        let none = start(DeviceStart { digital: Some(vec![]), analog: Some(devices::AnalogSettings { channels: vec![], samplerate: 0, trigger: None }), ..base });
+        let none = start(DeviceStart { digital: Some(vec![]), analog: Some(devices::AnalogSettings { channels: vec![], samplerate: 0, trigger: None, scope: vec![] }), ..base });
         assert_eq!(none, "One: No channels are switched on");
     }
 
     #[test]
     fn analog_at_its_own_rate_is_measured_and_read_by_time() {
-        let analog = |samplerate| Some(devices::AnalogSettings { channels: vec![1], samplerate, trigger: None });
+        let analog = |samplerate| Some(devices::AnalogSettings { channels: vec![1], samplerate, trigger: None, scope: vec![] });
         let e = Engine::new();
         let first = DeviceStart { analog: analog(12_500_000), ..device("demo", "One", 20_000_000, 0.02) };
         let second = DeviceStart { analog: analog(100_000), ..device("demo-2", "Two", 5_000_000, 0.02) };
@@ -3133,13 +3284,13 @@ $enddefinitions $end\n\
 
     #[test]
     fn a_silent_device_is_left_out() {
-        let stops: Vec<Arc<AtomicBool>> = vec![Arc::default(), Arc::default()];
+        let stops: Vec<Arc<Control>> = vec![Arc::default(), Arc::default()];
         let g = Group::new(vec![true, true], vec![false, false], stops.clone());
         assert!(!g.admit(0) && !g.admit(0));
         g.pretend_waiting();
         assert!(!g.admit(0), "the block that ends the wait is dropped");
         assert!(g.admit(0) && !g.admit(1));
-        assert!(!stops[0].load(Ordering::Relaxed) && stops[1].load(Ordering::Relaxed));
+        assert!(!stops[0].stop.load(Ordering::Relaxed) && stops[1].stop.load(Ordering::Relaxed));
     }
 
     #[test]
@@ -3257,13 +3408,16 @@ $enddefinitions $end\n\
             v
         };
         let (a, b) = (pulses(5), pulses(69));
+        // In the first device's own samples, as lining up can move the start of the axis.
+        let a1 = a[1] - t.parts[0].at.offset as u64;
         e.match_edges(69, b[1], 5, a[1], false).unwrap();
         e.parts.lock()[1].ppm = devices::demo::SECOND_PPM;
         let lined = e.status().devices[1].offset;
         // Turning the clock moves everything but the first sample; match again.
         let t = e.timeline();
-        let near = t.next_change(69, a[1].saturating_sub(2_000)).unwrap();
-        e.match_edges(69, near, 5, a[1], false).unwrap();
+        let a1 = t.parts[0].at.to_axis(a1);
+        let near = t.next_change(69, a1.saturating_sub(2_000)).unwrap();
+        e.match_edges(69, near, 5, a1, false).unwrap();
         assert!((e.status().devices[1].offset - lined).abs() < 2_000.0);
         e
     }

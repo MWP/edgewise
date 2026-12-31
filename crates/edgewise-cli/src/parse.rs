@@ -2,7 +2,7 @@ use crate::CliError;
 use logic_core::capture::MAX_CHANNELS;
 use logic_core::contracts::{EdgeKind, TargetSearch, TimingContractRule};
 use logic_core::decoders::DecoderConfig;
-use logic_core::devices::AnalogTrigger;
+use logic_core::devices::{AnalogTrigger, Coupling, ScopeChannel};
 use logic_core::trigger::{Condition, PulseMode, PulseTrigger, TriggerTerm};
 use serde::Deserialize;
 use std::path::Path;
@@ -169,6 +169,42 @@ pub fn parse_analog_trigger(spec: &str) -> Result<AnalogTrigger, CliError> {
     };
     let level = volts.trim_end_matches(['V', 'v']).trim().parse().map_err(|_| wrong())?;
     Ok(AnalogTrigger { channel, rising, level })
+}
+
+/// Changes the input stage of one input in `scope`, e.g. `A0:500mV:ac:x10`.
+pub fn parse_input(spec: &str, scope: &mut [ScopeChannel]) -> Result<(), CliError> {
+    let wrong = |why: &str| CliError(format!("Invalid input setting '{spec}': {why} (expected e.g. A0:500mV:ac:x10)"));
+    if scope.is_empty() {
+        return Err(CliError("The device's inputs have no range to set".into()));
+    }
+    let mut parts = spec.split(':').map(str::trim);
+    let input: usize = parts.next().unwrap_or_default().trim_start_matches(['A', 'a']).parse().map_err(|_| wrong("no input number"))?;
+    let c = scope.get_mut(input).ok_or_else(|| wrong("no such input"))?;
+    let mut at_tip = None;
+    for part in parts {
+        let low = part.to_ascii_lowercase();
+        match low.as_str() {
+            "ac" => c.coupling = Coupling::Ac,
+            "dc" => c.coupling = Coupling::Dc,
+            "gnd" => c.coupling = Coupling::Gnd,
+            _ => {
+                if let Some(probe) = low.strip_prefix('x') {
+                    c.probe = probe.parse().ok().filter(|p| *p > 0.0).ok_or_else(|| wrong("unknown probe"))?;
+                    continue;
+                }
+                let (number, scale) = match low.strip_suffix("mv") {
+                    Some(n) => (n, 1.0),
+                    None => (low.strip_suffix('v').ok_or_else(|| wrong("unknown part"))?, 1000.0),
+                };
+                let volts: f64 = number.trim().parse().map_err(|_| wrong("unknown range"))?;
+                at_tip = Some(volts * scale);
+            }
+        }
+    }
+    if let Some(mv) = at_tip {
+        c.range_mv = (mv / c.probe).round() as u32;
+    }
+    Ok(())
 }
 
 fn resolve_channel_field(
@@ -914,6 +950,13 @@ mod tests {
         assert!(parse_trigger_terms(&["D64=rising".into()]).is_err());
         assert!(parse_trigger_terms(&["D0=bogus".into()]).is_err());
 
+        let mut scope = [ScopeChannel { range_mv: 1000, coupling: Coupling::Dc, probe: 1.0 }; 2];
+        parse_input("a1:5V:AC:x10", &mut scope).unwrap();
+        assert_eq!(scope[1], ScopeChannel { range_mv: 500, coupling: Coupling::Ac, probe: 10.0 });
+        parse_input("0:200mV", &mut scope).unwrap();
+        assert_eq!(scope[0], ScopeChannel { range_mv: 200, coupling: Coupling::Dc, probe: 1.0 });
+        assert!(["A2:1V", "A0:x0", "A0:1", "A0:maybe", "1V"].iter().all(|s| parse_input(s, &mut scope).is_err()));
+        assert!(parse_input("A0:1V", &mut []).is_err());
         let at = parse_analog_trigger("A12:falling:-0.5V").unwrap();
         assert_eq!((at.channel, at.rising, at.level), (12, false, -0.5));
         assert!(["4:rising", "x:rising:1", "4:up:1", "4:rising:high"].iter().all(|s| parse_analog_trigger(s).is_err()));

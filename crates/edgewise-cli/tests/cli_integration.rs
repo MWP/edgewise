@@ -1040,3 +1040,27 @@ fn capture_starts_on_an_analog_level() {
         assert!(stderr_str(&r).contains(why), "{}", stderr_str(&r));
     }
 }
+
+#[test]
+fn capture_from_an_oscilloscope() {
+    let dir = TempDir::new("scope");
+    let sr = dir.join("a.sr");
+    let run = |more: &[&str]| {
+        let base = ["capture", "--device", "demo-scope", "--rate", "5M", "--duration", "1ms", "-o", sr.to_str().unwrap()];
+        run_cli(&[&base[..], more].concat())
+    };
+    let r = run(&["--input", "A1:200mV:ac", "--input", "A0:5V:x10", "--analog-trigger", "A1:rising:0.5"]);
+    assert_eq!(r.status.code(), Some(0), "stderr: {}", stderr_str(&r));
+    let snap = logic_core::formats::load_sr(&sr).unwrap().0.snapshot();
+    assert_eq!((snap.len, snap.meta.trigger), (5_000, Some(500)));
+    let at = snap.analog.value_at(1, 500).unwrap();
+    assert!((0.5..0.55).contains(&at), "{at}");
+    for (more, why) in [
+        (&["--input", "A0:3V"][..], "no range of 3000 mV"),
+        (&["--input", "A7:1V"], "no such input"),
+    ] {
+        let r = run(more);
+        assert_ne!(r.status.code(), Some(0));
+        assert!(stderr_str(&r).contains(why), "{}", stderr_str(&r));
+    }
+}
