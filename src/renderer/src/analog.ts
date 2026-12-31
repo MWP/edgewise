@@ -96,8 +96,8 @@ export function timelineRate(samplerate: number, analog: AnalogSettings | null, 
 /** Why these settings can't be recorded; `null` when they can. */
 export function channelProblem(dev: Dev, samplerate: number, analog: AnalogSettings | null, digital: number[] | null): string | null {
   const inputs = analog?.channels.length ?? 0
-  if (digital === null && inputs > 0) {
-    // All digital channels are always recorded, but not every number of analog ones fits.
+  if (inputs > 0 && (digital === null || dev.analog?.scope)) {
+    // An oscilloscope records its digital channels at any rate, but not every number of analog ones fits.
     const fits = dev.analog?.digital?.[dev.analog.samplerates.indexOf(analog!.samplerate)]?.map((l) => l[dev.samplerates.indexOf(samplerate)] !== 0)
     if (fits?.[inputs - 1] === false) return `At most ${fits.lastIndexOf(true) + 1} analog at ${fmtRate(samplerate)}. Switch one off, or lower the rate`
   }

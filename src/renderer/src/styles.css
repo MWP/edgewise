@@ -339,7 +339,7 @@ select {
   .capture-bar .field-group,
   .capture-bar .field-group > .field,
   .capture-bar .controls > label {
-    flex: 0 1 auto;
+    flex: 0 1000 auto;
     min-width: 0;
   }
 
@@ -351,12 +351,17 @@ select {
 
   /* The device name is the longest and still recognisable when cut off. */
   .capture-bar .field-group:first-child {
-    flex-shrink: 6;
+    flex-shrink: 6000;
     min-width: 88px;
   }
 
+  /* Short texts such as the trigger's are cut off last. */
   .capture-bar .controls > .field {
     min-width: 56px;
+  }
+
+  .capture-bar .controls > .field.channels {
+    flex-shrink: 1000;
   }
 
   .capture-bar .controls > .field > .chip {
@@ -380,7 +385,7 @@ select {
   }
 
   .capture-bar .device-note {
-    flex: 0 1000 auto;
+    flex: 0 1000000 auto;
     min-width: 0;
   }
 }

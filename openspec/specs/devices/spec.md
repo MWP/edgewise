@@ -197,11 +197,15 @@ The system SHALL let the user pick any inputs of a Logic Pro 16 to also record a
 - **THEN** the capture finishes with voltages on the nominal scale, and a notice says they may be off by about 0.25 V
 
 ### Requirement: Native Link Instruments MSO-9212 oscilloscope
-The system SHALL capture CH1, CH2 and the 12 logic inputs of a Link Instruments MSO-9212 (3195:0030) without other software, through the scope's own memory of up to 2,097,072 samples and its own trigger. It SHALL trigger on a level of CH1 or CH2, on a rising or falling edge of one logic input, or on High and Low levels of several, and refuse other conditions with a message. At 1 GS/s it SHALL record only CH1. The scope SHALL stay open between captures, so that its relays don't switch each time, and be released when the app quits. Its FPGA image, `mso9212.bit`, SHALL be loaded from the firmware folder and never be included.
+The system SHALL capture CH1, CH2 and the 12 logic inputs of a Link Instruments MSO-9212 (3195:0030) without other software, through the scope's own memory of up to 2,097,072 samples and its own trigger. It SHALL trigger on a level of CH1 or CH2, on a rising or falling edge of one logic input, or on High and Low levels of several, and refuse other conditions with a message. At 1 GS/s it SHALL record only CH1. The user SHALL be able to choose which logic inputs are recorded, or none next to an analog input. The scope SHALL stay open between captures, so that its relays don't switch each time, and be released when the app quits. Its FPGA image, `mso9212.bit`, SHALL be loaded from the firmware folder and never be included.
 
 #### Scenario: FPGA image missing
 - **WHEN** the user starts a capture and no `mso9212.bit` is in a firmware folder
 - **THEN** Edgewise asks for the file, copies it to its firmware folder and starts the capture
+
+#### Scenario: Some logic inputs
+- **WHEN** only D0 and D1 of the logic inputs are switched on
+- **THEN** the capture shows D0, D1 and the analog inputs, and the others are left out of view and files
 
 #### Scenario: Both inputs at 1 GS/s
 - **WHEN** CH1 and CH2 are on and the user picks 1 GS/s

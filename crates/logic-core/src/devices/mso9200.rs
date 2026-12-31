@@ -911,7 +911,7 @@ pub fn scan(fw_dirs: &[PathBuf]) -> Vec<DeviceInfo> {
                 serial_number: None,
                 paired: None,
                 analog: Some(analog_spec()),
-                digital_limits: None,
+                digital_limits: Some(vec![LOGIC_CHANNELS as u8; RATES.len()]),
             }
         })
         .collect()
@@ -931,16 +931,20 @@ fn analog_spec() -> AnalogSpec {
     }
 }
 
+const ALL_LOGIC: u16 = (1 << LOGIC_CHANNELS) - 1;
+
 pub struct Mso9200 {
     id: String,
     fw_dirs: Vec<PathBuf>,
     threshold: f64,
     analog: AnalogSettings,
+    /// Logic inputs to keep, as a mask; the scope always records them all.
+    digital: u16,
 }
 
 impl Mso9200 {
     pub fn new(id: &str, fw_dirs: Vec<PathBuf>) -> Result<Mso9200, String> {
-        Ok(Mso9200 { id: id.into(), fw_dirs, threshold: 1.5, analog: Default::default() })
+        Ok(Mso9200 { id: id.into(), fw_dirs, threshold: 1.5, analog: Default::default(), digital: ALL_LOGIC })
     }
 }
 
@@ -960,11 +964,22 @@ impl Driver for Mso9200 {
     fn prepare(&mut self, settings: &DeviceStart) -> Result<(), String> {
         super::on_shutdown(release);
         self.analog = analog_spec().choose(settings.analog.as_ref())?;
+        self.digital = match &settings.digital {
+            Some(on) if on.is_empty() && self.analog.channels.is_empty() => return Err("No channels are switched on".into()),
+            Some(on) => on.iter().try_fold(0, |mask, &c| {
+                if (c as usize) < LOGIC_CHANNELS { Ok(mask | 1 << c) } else { Err(format!("There is no digital channel D{c}")) }
+            })?,
+            None => ALL_LOGIC,
+        };
         Ok(())
     }
 
     fn analog_channels(&self) -> Vec<String> {
         self.analog.channels.iter().map(|c| format!("CH{}", c + 1)).collect()
+    }
+
+    fn recorded(&self) -> Option<u64> {
+        (self.digital != ALL_LOGIC).then_some(self.digital as u64)
     }
 
     fn check_block(&self, req: &BlockRequest) -> Result<(), String> {
@@ -1015,7 +1030,9 @@ impl Driver for Mso9200 {
         let raw = scope.capture(rate, &p, trig, self.threshold, stop, on)?;
         *OPEN.lock() = Some((self.id.clone(), scope));
         Ok(raw.map(|raw| {
-            let (digital, all) = unpack(&raw, rate, &p, channels.map(|c| volts_per_code(&c)));
+            let (mut digital, all) = unpack(&raw, rate, &p, channels.map(|c| volts_per_code(&c)));
+            let keep = self.digital.to_le_bytes();
+            digital.chunks_exact_mut(2).for_each(|s| s.iter_mut().zip(keep).for_each(|(b, k)| *b &= k));
             let analog = self.analog.channels.iter().map(|&c| all[c as usize].clone()).collect();
             Block { digital, analog, trigger: (trig != HwTrigger::Free).then_some(p.pre as u64) }
         }))
@@ -1084,6 +1101,21 @@ mod tests {
             }
         }
         assert!(plan(rate_of(1_000_000), MAX_SAMPLES as usize + 1, 0.1, false).unwrap_err().contains("up to 2097072 samples"));
+    }
+
+    #[test]
+    fn keeps_the_chosen_logic_inputs() {
+        let mut d = Mso9200::new("mso9200:x", vec![]).unwrap();
+        let mut choose = |digital: serde_json::Value, analog: serde_json::Value| {
+            let s = serde_json::from_value(serde_json::json!({"deviceId": "mso9200:x", "name": "", "samplerate": 25_000_000, "sampleLimit": 0, "trigger": [], "digital": digital, "analog": {"channels": analog, "samplerate": 0}}));
+            d.prepare(&s.unwrap()).map(|_| d.recorded())
+        };
+        use serde_json::json;
+        assert_eq!(choose(json!(null), json!([0])), Ok(None));
+        assert_eq!(choose(json!([0, 11]), json!([0])), Ok(Some(0x801)));
+        assert_eq!(choose(json!([]), json!([0, 1])), Ok(Some(0)));
+        assert!(choose(json!([]), json!([])).is_err());
+        assert!(choose(json!([12]), json!([0])).unwrap_err().contains("D12"));
     }
 
     #[test]

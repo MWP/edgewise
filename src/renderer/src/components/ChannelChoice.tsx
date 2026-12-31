@@ -17,10 +17,11 @@ function analogSummary({ channels, samplerate, scope }: AnalogSettings): string 
   return (inputs.length > 12 ? `${channels.length} inputs` : inputs) + (samplerate ? ` · ${fmtRate(samplerate)}` : '')
 }
 
-/** "4 D · 2 A", or on devices without a choice of digital channels the analog inputs. */
+/** "4 D · 2 A", on an oscilloscope "4 D · A0 1 V", or on devices without a choice of digital channels the analog inputs. */
 function summary({ digital, analog }: ChosenDevice): string {
   if (!digital) return analog ? analogSummary(analog) : ''
-  const parts = [digital.length > 0 && `${digital.length} D`, analog?.channels.length && `${analog.channels.length} A`]
+  const inputs = analog?.scope ? analogSummary(analog) : `${analog?.channels.length} A`
+  const parts = [digital.length > 0 && `${digital.length} D`, analog?.channels.length && inputs]
   return parts.filter(Boolean).join(' · ') || 'None'
 }
 
