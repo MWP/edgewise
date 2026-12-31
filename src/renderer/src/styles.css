@@ -5131,6 +5131,20 @@ input[type='checkbox'] {
   gap: 12px;
   margin-bottom: 10px;
 }
+.analog-trigger {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 6px;
+  font-size: 11.5px;
+}
+.analog-trigger select {
+  flex: 1;
+  min-width: 0;
+}
+.analog-trigger input {
+  width: 64px;
+}
 .chan-effect {
   margin-top: 8px;
   font-size: 11px;

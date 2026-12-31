@@ -1,7 +1,8 @@
 //! Software trigger: holds a pre-trigger ring until the condition matches,
 //! then forwards everything into the capture up to the sample limit.
 //! Supports multi-channel edge/level conditions AND optional pulse-width
-//! (glitch `< duration` or timeout `> duration`) triggering.
+//! (glitch `< duration` or timeout `> duration`) triggering, or instead of
+//! those an analog channel crossing a level.
 //!
 //! The ring is kept as capture chunks, summaries and all, so when the trigger
 //! fires they are handed to the capture as they are, without copying.
@@ -136,6 +137,52 @@ impl PulseState {
     }
 }
 
+/// How far a signal has to be on the other side of the level before it can trigger, in volts.
+/// More than the noise of a steady input.
+pub const ANALOG_HYSTERESIS_V: f32 = 0.03;
+
+/// Waits for an analog channel to cross a level.
+struct AnalogEdge {
+    /// Position among the staged channels.
+    channel: usize,
+    rising: bool,
+    level: f32,
+    /// The signal was on the other side.
+    ready: bool,
+    /// The latest value looked at, and the number of the next one.
+    last: f32,
+    next: u64,
+}
+
+impl AnalogEdge {
+    /// Looks at the samples numbered below `end`. Returns where the level was crossed,
+    /// with a fraction.
+    fn find(&mut self, q: &AnalogQueue, end: u64) -> Option<f64> {
+        // Upside down, a falling edge is a rising one.
+        let sign = if self.rising { 1.0 } else { -1.0 };
+        let level = self.level * sign;
+        let from = self.next.max(q.base);
+        let end = end.min(q.base + q.samples.len() as u64);
+        if from >= end {
+            return None;
+        }
+        for (i, v) in (from..end).zip(q.samples.range((from - q.base) as usize..(end - q.base) as usize)) {
+            let v = v * sign;
+            let last = std::mem::replace(&mut self.last, v);
+            if v <= level - ANALOG_HYSTERESIS_V {
+                self.ready = true;
+            } else if self.ready && v >= level {
+                self.ready = false;
+                self.next = i + 1;
+                return Some(i as f64 - ((v - level) / (v - last).max(f32::MIN_POSITIVE)).clamp(0.0, 1.0) as f64);
+            }
+        }
+        self.next = end;
+        None
+    }
+}
+
+
 /// Most memory the pre-trigger ring may use when there is no sample limit.
 pub const PRETRIGGER_CAP_BYTES: u64 = 64 * 1024 * 1024;
 
@@ -170,6 +217,7 @@ pub struct Feeder {
     written: u64,
     masks: Option<Masks>,
     pulse: Option<PulseState>,
+    analog_edge: Option<AnalogEdge>,
     pre_samples: usize,
     /// Latest samples while waiting; all chunks but the last are full. Holds
     /// fewer than `pre_samples` plus one chunk.
@@ -219,6 +267,7 @@ impl Feeder {
             written: 0,
             masks,
             pulse,
+            analog_edge: None,
             pre_samples: pre_samples as usize,
             ring: Vec::new(),
             ring_len: 0,
@@ -232,6 +281,12 @@ impl Feeder {
             seen: 0,
             start: 0,
         }
+    }
+
+    /// Wait for the analog channel staged as `channel` to cross `level` volts instead.
+    pub fn trigger_on_analog(&mut self, channel: usize, rising: bool, level: f64) {
+        (self.masks, self.pulse) = (None, None);
+        self.analog_edge = Some(AnalogEdge { channel, rising, level: level as f32, ready: false, last: 0.0, next: 0 });
     }
 
     /// Stage analog samples before the `push()` of the digital samples covering the same
@@ -293,7 +348,7 @@ impl Feeder {
     }
 
     pub fn armed(&self) -> bool {
-        self.masks.is_some() || self.pulse.is_some() || self.follows
+        self.masks.is_some() || self.pulse.is_some() || self.analog_edge.is_some() || self.follows
     }
 
     #[inline]
@@ -342,6 +397,13 @@ impl Feeder {
     /// Index in `data`, not before `from`, at which this device's own conditions are met.
     /// A search has to go on where the last one ended.
     pub fn find(&mut self, data: &[u8], from: usize) -> Option<usize> {
+        if let Some(edge) = &mut self.analog_edge {
+            let n = (data.len() / self.unit) as u64;
+            let at = edge.find(self.analog.get(edge.channel)?, self.timing.first_at(self.seen + n)).filter(|_| n > 0)?;
+            // The crossing can lie just before this block, between two analog samples.
+            let sample = (self.timing.offset + at * self.timing.step).round().max(0.0) as u64;
+            return Some(sample.saturating_sub(self.seen).min(n - 1) as usize);
+        }
         if self.masks.is_none() && self.pulse.is_none() {
             return None;
         }
@@ -380,6 +442,7 @@ impl Feeder {
     pub fn fire(&mut self, data: &[u8], at: u64, own: bool) -> bool {
         self.masks = None;
         self.pulse = None;
+        self.analog_edge = None;
         self.follows = false;
         let cut = at.saturating_sub(self.seen) as usize * self.unit;
         self.buffer(&data[..cut]);
@@ -514,6 +577,60 @@ mod tests {
             }
         }
     }
+
+    /// Feeds `volts` and a digital channel that is high from 1 V, both of the same signal.
+    fn analog_run(volts: &dyn Fn(f64) -> f64, step: f64, block: usize, rising: bool, level: f64, pre: f64) -> Arc<Capture> {
+        let total = 20_000usize;
+        let ana: Vec<f32> = (0..(total as f64 / step) as usize).map(|i| volts(i as f64 * step) as f32).collect();
+        let cap = Arc::new(Capture::new(1000, 8));
+        cap.set_analog_channels(vec!["A0".into(), "A1".into()], "V");
+        cap.set_analog_timing(AnalogTiming { step, offset: 0.0 });
+        let mut f = Feeder::new(cap.clone(), 1, 4000, &[], pre, 0);
+        f.trigger_on_analog(1, rising, level);
+        let mut sent = 0;
+        for start in (0..total).step_by(block) {
+            let end = (start + block).min(total);
+            let upto = ((end as f64 / step).ceil() as usize).min(ana.len());
+            f.stage_analog(0, &vec![0.0; upto - sent]);
+            f.stage_analog(1, &ana[sent..upto]);
+            sent = upto;
+            let dig: Vec<u8> = (start..end).map(|t| (volts(t as f64) >= 1.0) as u8).collect();
+            if !f.push(&dig) {
+                break;
+            }
+        }
+        cap
+    }
+
+    #[test]
+    fn analog_level_triggers_where_the_signal_crosses_it() {
+        // High to start with, so a rising edge has to wait for the second period.
+        let wave = |t: f64| 2.0 * (t / 1000.0 * std::f64::consts::TAU).cos();
+        for step in [0.05, 1.0, 1.6, 8.0, 40.0] {
+            for block in [37, 1000, 20_000] {
+                for (rising, level, want) in [(true, 0.0, 750.0), (false, 0.0, 250.0), (true, 1.0, 833.3), (false, -1.0, 333.3)] {
+                    let s = analog_run(&wave, step, block, rising, level, 0.05).snapshot();
+                    assert_eq!((s.len, s.meta.trigger), (4000, Some(200)), "step {step}, block {block}");
+                    // The digital copy of the signal rises at 833.3 in each period.
+                    let rise = s.next_change(1, 0).into_iter().chain(s.next_change(1, s.next_change(1, 0).unwrap())).find(|&p| s.get(p) & 1 == 1).unwrap();
+                    let trigger = (833.0 - (rise as f64 - 200.0)).rem_euclid(1000.0);
+                    assert!((trigger - want).abs() <= step.max(1.0) + 1.0, "step {step}, block {block}, {rising} {level}: {trigger}");
+                    let v = s.analog.value_at(1, 200).unwrap();
+                    assert!((v as f64 - level).abs() < 0.013 * (step + 1.0), "{v} for {level}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn analog_trigger_ignores_noise_and_starting_beyond_the_level() {
+        let noisy = |t: f64| 1.5 + if t as u64 % 2 == 0 { 0.012 } else { -0.012 };
+        assert_eq!(analog_run(&noisy, 1.0, 1000, true, 1.5, 0.1).snapshot().len, 0);
+        assert_eq!(analog_run(&|_| 5.0, 1.0, 1000, true, 1.5, 0.1).snapshot().len, 0);
+        let s = analog_run(&|t| if t < 9000.0 { noisy(t) } else if t < 9010.0 { 1.4 } else { 2.0 }, 1.0, 1000, true, 1.5, 0.1).snapshot();
+        assert_eq!((s.meta.trigger, s.analog.value_at(1, 400), s.analog.value_at(1, 399)), (Some(400), Some(1.4), Some(1.4)));
+    }
+
 
     #[test]
     fn mixed_signal_analog_stays_synced_on_triggered_and_fixed_captures() {

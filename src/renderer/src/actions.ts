@@ -71,6 +71,7 @@ import {
   type AnalogChannel,
   type AnalogChannelMeta,
   type AnalogSettings,
+  type AnalogTrigger,
   type BusTrack,
   type CaptureDiffReport,
   type CausalTrace,
@@ -1315,10 +1316,39 @@ export function cycleTrigger(index: number) {
 
 export function setTrigger(index: number, trigger: TriggerCondition | null) {
   set({ channels: get().channels.map((c) => (c.index === index ? { ...c, trigger } : c)) })
+  if (trigger) dropAnalogTrigger(channelDevice(index))
+}
+
+/** A device triggers on an analog level or on digital channels, so the last choice wins. */
+function dropAnalogTrigger(slot: number) {
+  const analog = chosenDevices()[slot]?.analog
+  if (analog?.trigger) setDeviceOption(slot, { analog: { ...analog, trigger: undefined } })
+}
+
+export function setAnalogTrigger(slot: number, trigger: AnalogTrigger | null) {
+  const analog = chosenDevices()[slot]?.analog
+  if (!analog) return
+  setDeviceOption(slot, { analog: { ...analog, trigger: trigger ?? undefined } })
+  if (!trigger) return
+  const { channels, pulseTrigger } = get()
+  set({
+    channels: channels.map((c) => (c.trigger && channelDevice(c.index) === slot ? { ...c, trigger: null } : c)),
+    ...(pulseTrigger && channelDevice(pulseTrigger.channel) === slot ? { pulseTrigger: null } : {})
+  })
+}
+
+/** Chooses the inputs a device records as analog. A trigger on one that is switched off is removed. */
+export function setAnalogChannels(slot: number, on: number[]) {
+  const analog = chosenDevices()[slot]?.analog
+  if (!analog) return
+  const lost = analog.trigger && !on.includes(analog.trigger.channel) ? analog.trigger : null
+  setDeviceOption(slot, { analog: { ...analog, channels: on, ...(lost ? { trigger: undefined } : {}) } })
+  if (lost) toast(`Removed the trigger on A${lost.channel}`)
 }
 
 export function setPulseTrigger(pulseTrigger: PulseTrigger | null) {
   set({ pulseTrigger })
+  if (pulseTrigger) dropAnalogTrigger(channelDevice(pulseTrigger.channel))
 }
 
 export function updateChannel(index: number, patch: Partial<{ name: string; visible: boolean; color: string }>) {

@@ -8,7 +8,7 @@ use crate::format::{
 };
 use crate::io::{discover_firmware_dirs, emit_output, load_capture, load_capture_with_rate, write_text_file};
 use crate::parse::{
-    load_contracts, load_decoder_specs, parse_duration_s, parse_pulse_trigger, parse_rate, parse_trigger_terms, split_device,
+    load_contracts, load_decoder_specs, parse_analog_trigger, parse_duration_s, parse_pulse_trigger, parse_rate, parse_trigger_terms, split_device,
     topological_order, DecoderSpec,
 };
 use crate::{CliError, CliOutcome};
@@ -825,7 +825,8 @@ fn analog_settings(args: &CaptureArgs, dev: &DeviceInfo, d: usize) -> Result<Opt
     let count = args.device.len();
     let channels = option_for("--analog", &args.analog, d, count)?;
     let rate = option_for("--analog-rate", &args.analog_rate, d, count)?;
-    if channels.is_none() && rate.is_none() {
+    let trigger = option_for("--analog-trigger", &args.analog_trigger, d, count)?;
+    if channels.is_none() && rate.is_none() && trigger.is_none() {
         return Ok(None);
     }
     let Some(spec) = &dev.analog else {
@@ -838,6 +839,7 @@ fn analog_settings(args: &CaptureArgs, dev: &DeviceInfo, d: usize) -> Result<Opt
     if let Some(r) = rate {
         chosen.samplerate = parse_rate(r)?;
     }
+    chosen.trigger = trigger.map(parse_analog_trigger).transpose()?;
     spec.choose(Some(&chosen)).map(Some).map_err(|e| CliError(format!("{}: {e}", dev.name)))
 }
 

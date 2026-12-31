@@ -122,7 +122,7 @@ impl Default for Demo {
 
 fn default_analog() -> AnalogSettings {
     let spec = analog_spec(&[]);
-    AnalogSettings { channels: spec.default_channels, samplerate: spec.default_samplerate }
+    AnalogSettings { channels: spec.default_channels, samplerate: spec.default_samplerate, trigger: None }
 }
 
 /// A second device watching the same signals with its own clock, for captures from several devices.
@@ -515,8 +515,8 @@ mod tests {
 
     #[test]
     fn channel_limits_are_kept() {
-        let one = AnalogSettings { channels: vec![1], samplerate: 0 };
-        let none = AnalogSettings { channels: vec![], samplerate: 0 };
+        let one = AnalogSettings { channels: vec![1], samplerate: 0, trigger: None };
+        let none = AnalogSettings { channels: vec![], samplerate: 0, trigger: None };
         let pick = |rate, analog: &AnalogSettings, wanted: Option<&[u8]>| info().choose_digital(rate, analog, wanted);
         assert_eq!(pick(20_000_000, &default_analog(), None), Ok(0xff));
         assert_eq!(pick(200_000_000, &none, None), Ok(0x0f));
@@ -537,7 +537,7 @@ mod tests {
         for id in [ID, SECOND_ID] {
             for rate in analog_spec(&[]).samplerates {
                 let mut dev = open(id).unwrap();
-                dev.prepare(&DeviceStart { analog: Some(AnalogSettings { channels: vec![1], samplerate: rate }), ..Default::default() }).unwrap();
+                dev.prepare(&DeviceStart { analog: Some(AnalogSettings { channels: vec![1], samplerate: rate, trigger: None }), ..Default::default() }).unwrap();
                 assert_eq!(dev.analog_channels(), ["A1 (Sine)"]);
                 let digital = 4_000_000u64;
                 let (mut volts, mut seen) = (Vec::new(), 0usize);
@@ -553,7 +553,7 @@ mod tests {
                 assert!((rise - want).abs() < 2.0 / own + 1e-6, "{id} at {rate}: {rise}");
             }
         }
-        let bad = DeviceStart { analog: Some(AnalogSettings { channels: vec![0], samplerate: 7 }), ..Default::default() };
+        let bad = DeviceStart { analog: Some(AnalogSettings { channels: vec![0], samplerate: 7, trigger: None }), ..Default::default() };
         assert!(Demo::default().prepare(&bad).unwrap_err().contains("7 Hz"));
     }
 }

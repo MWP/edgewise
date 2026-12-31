@@ -43,17 +43,18 @@ import {
   chosenDevices,
   setCaptureSamplerate,
   setGlitchFilter,
+  setAnalogTrigger,
   setPulseTrigger,
   setTrigger,
   toast,
   toggleCapture
 } from '../actions'
-import { ownChannel, triggerSummary } from '../devices'
+import { joinChannel, ownChannel, triggerSummary } from '../devices'
 import { fmtFreq, fmtRate, fmtTime } from '../format'
 import { pairedSerialKey } from '../settings'
 import { channelTitle, DURATIONS, set, setTheme, useDeviceTags, useStore } from '../store'
 import type { ThemeMode } from '../theme'
-import type { PulseTrigger } from '../types'
+import type { AnalogTrigger, PulseTrigger } from '../types'
 import { AlignMenu } from './AlignMenu'
 import { DevicePicker } from './DevicePicker'
 import { SerialConnectPopover } from './SerialConnectPopover'
@@ -686,6 +687,59 @@ function GlitchFilterChip({ busy }: { busy: boolean }) {
   )
 }
 
+interface AnalogTriggerProps {
+  slot: number
+  /** The device's name, when there are several. */
+  label: string | null
+  names: string[]
+  on: number[]
+  trigger: AnalogTrigger | null
+}
+
+const DEFAULT_TRIGGER_LEVEL = 1.5
+
+function AnalogTriggerRow({ slot, label, names, on, trigger }: AnalogTriggerProps) {
+  const [text, setText] = useState(String(trigger?.level ?? DEFAULT_TRIGGER_LEVEL))
+  const typed = Number(text.replace(',', '.'))
+  const level = text.trim() !== '' && Number.isFinite(typed) ? typed : (trigger?.level ?? DEFAULT_TRIGGER_LEVEL)
+  const of = label ? `${label} ` : ''
+  return (
+    <div className="analog-trigger">
+      {label && <span className="trig-name">{label}</span>}
+      <select
+        aria-label={`${of}analog trigger`}
+        value={trigger ? `${trigger.channel}${trigger.rising ? 'r' : 'f'}` : ''}
+        onChange={(e) => {
+          const v = e.target.value
+          setAnalogTrigger(slot, v ? { channel: parseInt(v), rising: v.endsWith('r'), level } : null)
+        }}
+      >
+        <option value="">—</option>
+        {on.flatMap((i) => [
+          <option key={`${i}r`} value={`${i}r`}>
+            {names[i]} ↑ Rising
+          </option>,
+          <option key={`${i}f`} value={`${i}f`}>
+            {names[i]} ↓ Falling
+          </option>
+        ])}
+      </select>
+      <input
+        aria-label={`${of}trigger level in volts`}
+        inputMode="decimal"
+        value={text}
+        onChange={(e) => {
+          setText(e.target.value)
+          const v = Number(e.target.value.replace(',', '.'))
+          if (trigger && e.target.value.trim() !== '' && Number.isFinite(v)) setAnalogTrigger(slot, { ...trigger, level: v })
+        }}
+        onBlur={() => setText(String(level))}
+      />
+      <span>V</span>
+    </div>
+  )
+}
+
 function TriggerChip() {
   const channels = useStore((s) => s.channels)
   const pretrigger = useStore((s) => s.pretrigger)
@@ -724,6 +778,17 @@ function TriggerChip() {
   if (pulseTrigger) {
     const ch = nameOf(channels.find((c) => c.index === pulseTrigger.channel) ?? { index: pulseTrigger.channel, name: `D${ownChannel(pulseTrigger.channel)}` })
     terms.push({ channel: pulseTrigger.channel, text: `${ch} ${pulseTrigger.high ? 'H' : 'L'}${pulseTrigger.mode === 'less' ? '<' : '>'}${fmtTime(pulseTrigger.durationS)}` })
+  }
+  // Every device can wait for a level on one of its own analog inputs.
+  useStore((s) => s.analog)
+  useStore((s) => s.moreDevices)
+  const analog = chosenDevices().flatMap((c, slot) =>
+    c.device?.analog && c.analog?.channels.length ? [{ slot, name: c.name, names: c.device.analog.channels, on: c.analog.channels, trigger: c.analog.trigger ?? null }] : []
+  )
+  for (const { slot, name, trigger } of analog) {
+    if (!trigger) continue
+    const text = `${several ? `${name} ` : ''}A${trigger.channel} ${trigger.rising ? '↑' : '↓'} ${trigger.level} V`
+    terms.push({ channel: joinChannel(slot, 0), text })
   }
   const hasTrigger = terms.length > 0
 
@@ -821,6 +886,15 @@ function TriggerChip() {
             )}
           </div>
 
+          {analog.length > 0 && (
+            <div className="popover-sub">
+              <div className="popover-title">{byIndex.length > 0 ? 'Or trigger on an analog level' : 'Trigger on an analog level'}</div>
+              {analog.map((a) => (
+                <AnalogTriggerRow key={a.slot} {...a} label={several ? a.name : null} />
+              ))}
+            </div>
+          )}
+
           <label className="slider">
             <span>Pre-trigger</span>
             {untilStopped ? (
@@ -850,6 +924,7 @@ function TriggerChip() {
               onClick={() => {
                 active.forEach((c) => setTrigger(c.index, null))
                 setPulseTrigger(null)
+                analog.forEach((a) => setAnalogTrigger(a.slot, null))
               }}
             >
               Clear trigger

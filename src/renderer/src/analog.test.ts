@@ -10,9 +10,13 @@ import {
   chosenDevices,
   offChannels,
   resetSettings,
+  setAnalogChannels,
+  setAnalogTrigger,
   selectDevice,
   setDeviceOption,
   setDigitalChannels,
+  setPulseTrigger,
+  setTrigger,
   startCapture,
   toggleDevice
 } from './actions'
@@ -155,5 +159,45 @@ describe('choice of digital channels', () => {
     expect(fitToDevice(saved, [fewer, mixed, plain])!.digitalOff).toEqual([0, 1, 3, 4, 5, 6, 7])
     toggleDevice('fewer')
     expect(useStore.getState().digitalOff).toEqual([])
+  })
+})
+
+describe('analog level trigger', () => {
+  const trigger = { channel: 1, rising: true, level: 1.2 }
+  const channels = [0, 1, 64, 65].map((index) => ({ ...useStore.getInitialState().channels[0], index, name: `D${index % 64}`, trigger: null, visible: true }))
+  const triggers = () => chosenDevices().map((c) => c.analog?.trigger)
+
+  beforeEach(() => {
+    vi.mocked(engine.start).mockClear()
+    vi.mocked(engine.status).mockResolvedValue(useStore.getInitialState().status)
+    useStore.setState({ ...useStore.getInitialState(), devices: [mixed, other], deviceId: 'mixed', channelDevices: ['mixed'] })
+    toggleDevice('other')
+    setAnalogChannels(1, [1])
+    useStore.setState({ channels, channelDevices: ['mixed', 'other'] })
+  })
+
+  it('replaces the digital conditions of its own device, and the reverse', async () => {
+    setTrigger(0, 'rising')
+    setTrigger(65, 'low')
+    setAnalogTrigger(1, trigger)
+    expect(useStore.getState().channels.map((c) => c.trigger)).toEqual(['rising', null, null, null])
+    await startCapture()
+    const sent = vi.mocked(engine.start).mock.calls[0][0].devices!
+    expect(sent[0].trigger).toHaveLength(1)
+    expect(sent[1]).toMatchObject({ trigger: [], analog: { channels: [1], trigger } })
+    setPulseTrigger({ channel: 64, high: true, mode: 'less', durationS: 1e-6 })
+    expect(triggers()).toEqual([undefined, undefined])
+    setAnalogTrigger(1, trigger)
+    expect(useStore.getState().pulseTrigger).toBeNull()
+  })
+
+  it('goes with its input and is remembered', () => {
+    setAnalogTrigger(1, trigger)
+    const back = fitToDevice(parseSaved(JSON.stringify(toSaved(useStore.getState())))!, [mixed, other])!
+    expect(back.moreDevices[0].analog).toEqual({ channels: [1], samplerate: 0, trigger })
+    expect(parseAnalog({ channels: [1], samplerate: 0, trigger: { ...trigger, level: 'x' } })).toEqual({ channels: [1], samplerate: 0 })
+    setAnalogChannels(1, [0])
+    expect(triggers()).toEqual([undefined, undefined])
+    expect(useStore.getState().toast).toBe('Removed the trigger on A1')
   })
 })

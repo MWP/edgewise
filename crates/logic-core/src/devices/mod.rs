@@ -55,7 +55,7 @@ impl AnalogSpec {
     /// The inputs and rate to record, checked and in order.
     pub fn choose(&self, wanted: Option<&AnalogSettings>) -> Result<AnalogSettings, String> {
         let Some(wanted) = wanted else {
-            return Ok(AnalogSettings { channels: self.default_channels.clone(), samplerate: self.default_samplerate });
+            return Ok(AnalogSettings { channels: self.default_channels.clone(), samplerate: self.default_samplerate, trigger: None });
         };
         let mut channels = wanted.channels.clone();
         channels.sort_unstable();
@@ -66,7 +66,15 @@ impl AnalogSpec {
         if !channels.is_empty() && !self.samplerates.contains(&wanted.samplerate) {
             return Err(format!("The device has no analog sample rate of {} Hz", wanted.samplerate));
         }
-        Ok(AnalogSettings { channels, samplerate: wanted.samplerate })
+        if let Some(t) = &wanted.trigger {
+            if !channels.contains(&t.channel) {
+                return Err(format!("The trigger uses A{}, which isn't being recorded", t.channel));
+            }
+            if !t.level.is_finite() {
+                return Err("The trigger level isn't a voltage".into());
+            }
+        }
+        Ok(AnalogSettings { channels, samplerate: wanted.samplerate, trigger: wanted.trigger })
     }
 }
 
@@ -77,6 +85,18 @@ pub struct AnalogSettings {
     pub channels: Vec<u8>,
     /// 0 = the rate of the digital channels.
     pub samplerate: u64,
+    /// Starts the capture, instead of digital conditions. Its channel is one of `channels`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trigger: Option<AnalogTrigger>,
+}
+
+/// An analog input rising or falling through a level.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct AnalogTrigger {
+    pub channel: u8,
+    pub rising: bool,
+    /// Volts.
+    pub level: f64,
 }
 
 #[derive(Clone, Debug, Serialize)]

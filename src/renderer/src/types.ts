@@ -89,11 +89,20 @@ export interface AnalogSpec {
   alone?: number[]
 }
 
+/** An analog input rising or falling through a level in volts. */
+export interface AnalogTrigger {
+  channel: number
+  rising: boolean
+  level: number
+}
+
 /** Inputs to record as analog. */
 export interface AnalogSettings {
   channels: number[]
   /** 0 = the rate of the digital channels. */
   samplerate: number
+  /** Starts the capture, instead of digital conditions. */
+  trigger?: AnalogTrigger
 }
 
 export type WinUsbInstallStatus =

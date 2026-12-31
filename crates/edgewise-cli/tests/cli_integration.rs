@@ -1015,3 +1015,28 @@ fn capture_records_only_the_chosen_channels() {
         assert!(stderr_str(&r).contains(why), "{}", stderr_str(&r));
     }
 }
+
+#[test]
+fn capture_starts_on_an_analog_level() {
+    let dir = TempDir::new("analog-trigger");
+    let sr = dir.join("a.sr");
+    let run = |more: &[&str]| {
+        let base = ["capture", "--device", "demo", "--duration", "10ms", "--pretrigger", "0.1", "-o", sr.to_str().unwrap()];
+        run_cli(&[&base[..], more].concat())
+    };
+    let r = run(&["--analog-trigger", "A1:falling:1V"]);
+    assert_eq!(r.status.code(), Some(0), "stderr: {}", stderr_str(&r));
+    let snap = logic_core::formats::load_sr(&sr).unwrap().0.snapshot();
+    assert_eq!((snap.len, snap.meta.trigger), (200_000, Some(20_000)));
+    let v = |at| snap.analog.value_at(1, at).unwrap();
+    assert!((v(20_000) - 1.0).abs() < 0.01 && v(19_000) > 1.0 && v(21_000) < 1.0);
+    for (more, why) in [
+        (&["--analog-trigger", "A1:rising:1", "--trigger", "0=rising"][..], "not on both"),
+        (&["--analog-trigger", "A1:rising:1", "--analog", "0"], "A1, which isn't being recorded"),
+        (&["--analog-trigger", "A1:up:1"], "Invalid analog trigger"),
+    ] {
+        let r = run(more);
+        assert_eq!(r.status.code(), Some(2));
+        assert!(stderr_str(&r).contains(why), "{}", stderr_str(&r));
+    }
+}

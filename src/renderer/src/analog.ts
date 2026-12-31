@@ -1,12 +1,13 @@
 import { fmtRate } from './format'
-import type { AnalogSettings, AnalogSpec, DeviceInfo } from './types'
+import type { AnalogSettings, AnalogSpec, AnalogTrigger, DeviceInfo } from './types'
 
 /** Settings the device knows: its own inputs, ascending, and one of its rates. Its defaults when nothing was chosen. */
 export function fitAnalog(analog: AnalogSettings | null | undefined, spec: AnalogSpec): AnalogSettings {
   if (!analog) return { channels: spec.defaultChannels, samplerate: spec.defaultSamplerate }
   const channels = [...new Set(analog.channels)].filter((c) => c < spec.channels.length).sort((a, b) => a - b)
   const samplerate = spec.samplerates.includes(analog.samplerate) ? analog.samplerate : spec.defaultSamplerate
-  return { channels, samplerate }
+  const { trigger } = analog
+  return { channels, samplerate, ...(trigger && channels.includes(trigger.channel) ? { trigger } : {}) }
 }
 
 /** Reads saved analog settings; `null` when there are none or they are unusable. */
@@ -14,7 +15,10 @@ export function parseAnalog(v: unknown): AnalogSettings | null {
   const a = v as Partial<AnalogSettings> | null | undefined
   if (typeof a !== 'object' || a === null || !Array.isArray(a.channels)) return null
   if (typeof a.samplerate !== 'number' || !Number.isFinite(a.samplerate) || a.samplerate < 0) return null
-  return { channels: a.channels.filter((c) => Number.isInteger(c) && c >= 0 && c < 64), samplerate: a.samplerate }
+  const channels = a.channels.filter((c) => Number.isInteger(c) && c >= 0 && c < 64)
+  const t = a.trigger as Partial<AnalogTrigger> | null | undefined
+  const usable = t && channels.includes(t.channel as number) && typeof t.rising === 'boolean' && Number.isFinite(t.level)
+  return { channels, samplerate: a.samplerate, ...(usable ? { trigger: { channel: t.channel!, rising: t.rising!, level: t.level! } } : {}) }
 }
 
 /** "0–3, 8" for [0, 1, 2, 3, 8]. */

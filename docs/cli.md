@@ -63,6 +63,7 @@ Key flags:
 - `--digital <ch,ch,…>`: digital channels to record, on devices with a choice, such as the demo device. The capture is refused if they don't fit at the rate. Without it, as many as fit are recorded, from channel 0 up. `none` records only analog; `--samples` then counts analog samples, and `--rate` can't be used if `--analog-rate` is.
 - `--analog <ch,ch,…>`: inputs to record as analog, or `none`, on devices that offer a choice, such as the demo device.
 - `--analog-rate <rate>`: analog sample rate, e.g. `12.5M`. It can differ from `--rate`.
+- `--analog-trigger <input>:<rising|falling>:<volts>`: start when a recorded analog input crosses a voltage, e.g. `A1:rising:1.5`. On one device it can't be combined with the other triggers. With several devices, `2/A1:rising:1.5` names the device.
 - `--firmware-dir <dir>`: extra search folder for FX2/Saleae firmware (also honors `EDGEWISE_FIRMWARE_DIR` and standard OS Edgewise/sigrok firmware paths).
 - Exits non-zero on USB stalls, timeouts, or captures delivering fewer than the requested number of samples.
 

@@ -78,6 +78,11 @@ pub struct CaptureArgs {
     #[arg(long = "analog-rate", value_name = "RATE")]
     pub analog_rate: Vec<String>,
 
+    /// Start when a recorded analog input crosses a voltage: <input>:<rising|falling>:<volts>, e.g. A1:rising:1.5.
+    /// With several devices: 2/A1:rising:1.5
+    #[arg(long = "analog-trigger", value_name = "SPEC")]
+    pub analog_trigger: Vec<String>,
+
     /// Maximum wait time for trigger + capture completion (e.g. 15s)
     #[arg(long)]
     pub timeout: Option<String>,

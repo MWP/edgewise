@@ -2,7 +2,7 @@
 //! record together, keeps them in step.
 
 use crate::capture::{unitsize_for_channels, Capture};
-use crate::devices::Driver;
+use crate::devices::{AnalogTrigger, Driver};
 use crate::engine::{AcqState, Status};
 use crate::trigger::{pretrigger_samples, Feeder, PulseTrigger, TriggerTerm, PRETRIGGER_CAP_BYTES};
 use parking_lot::{Condvar, Mutex};
@@ -233,6 +233,8 @@ pub(crate) struct Recording {
     pub sample_limit: u64,
     pub trigger: Vec<TriggerTerm>,
     pub pulse_trigger: Option<PulseTrigger>,
+    /// With the position of its channel among the recorded ones.
+    pub analog_trigger: Option<(usize, AnalogTrigger)>,
     pub pretrigger: f64,
     pub pretrigger_time: f64,
     pub status: Arc<Mutex<Status>>,
@@ -250,7 +252,7 @@ impl Recording {
         let bytes = unit + (4.0 * analog.channel_count() as f64 / analog.timing().step).ceil() as usize;
         let (mut pre_samples, mut capped) = pretrigger_samples(self.pretrigger_time, rate, bytes);
         let member = self.member.as_ref();
-        let hunts = !self.trigger.is_empty() || self.pulse_trigger.is_some();
+        let hunts = !self.trigger.is_empty() || self.pulse_trigger.is_some() || self.analog_trigger.is_some();
         // A device that fills its own memory begins with another one's trigger, unless it has conditions itself.
         let starts_late = member.is_some_and(|m| !m.streaming && !hunts && m.group.shot() != Shot::Unused);
         let follows = member.is_some_and(|m| m.group.shot() != Shot::Unused) && !starts_late;
@@ -270,6 +272,9 @@ impl Recording {
             self.pretrigger,
             pre_samples,
         ));
+        if let Some((channel, t)) = self.analog_trigger {
+            feeder.borrow_mut().trigger_on_analog(channel, t.rising, t.level);
+        }
         if follows {
             feeder.borrow_mut().follow_others(slack as usize);
         }
@@ -480,6 +485,7 @@ mod tests {
                     sample_limit: (limit_s * s.rate as f64) as u64,
                     trigger: s.trigger.iter().map(|&channel| TriggerTerm { channel, condition: Condition::Rising }).collect(),
                     pulse_trigger: None,
+                    analog_trigger: None,
                     pretrigger: pre,
                     pretrigger_time: 0.0,
                     status: status.clone(),

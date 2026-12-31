@@ -116,6 +116,17 @@ The trigger popover SHALL offer an optional pulse-width trigger on a channel, fi
 - **WHEN** a pulse-width trigger is set to D0 High < 5 µs and a 10 µs pulse is followed by a 2 µs glitch
 - **THEN** the trigger ignores the 10 µs pulse and fires at the end of the 2 µs glitch
 
+### Requirement: Analog level trigger
+For a device that offers a choice of analog inputs, the trigger popover SHALL offer a rising or falling edge through a level in volts (default 1.5 V) on each input being recorded, also when no digital channel is on. A device SHALL use either an analog trigger or digital conditions and pulse widths: choosing one SHALL clear the other on that device. The trigger SHALL fire where the signal crosses the level, after it was at least 30 mV on the other side, so that neither noise on a steady signal nor starting beyond the level fires it. The trigger position SHALL be right to within one sample of the slower side. Switching off the input SHALL remove the trigger and tell the user. With several devices, each MAY have an analog trigger, and it SHALL start all of them like any other condition.
+
+#### Scenario: Demo sine
+- **WHEN** the trigger is A1 of the demo device rising through 2.4 V
+- **THEN** the capture starts there, with the chosen share of samples before the crossing
+
+#### Scenario: Level never reached
+- **WHEN** the level is above the signal's highest voltage
+- **THEN** the state stays `waiting` until the user stops
+
 ### Requirement: Triggers need recorded channels
 Starting a capture whose trigger uses a digital channel that won't be recorded SHALL fail with an error that names the channel. The trigger menu SHALL NOT offer channels that are switched off.
 

@@ -2,6 +2,7 @@ use crate::CliError;
 use logic_core::capture::MAX_CHANNELS;
 use logic_core::contracts::{EdgeKind, TargetSearch, TimingContractRule};
 use logic_core::decoders::DecoderConfig;
+use logic_core::devices::AnalogTrigger;
 use logic_core::trigger::{Condition, PulseMode, PulseTrigger, TriggerTerm};
 use serde::Deserialize;
 use std::path::Path;
@@ -154,6 +155,20 @@ pub fn parse_pulse_trigger(spec: &str) -> Result<PulseTrigger, CliError> {
     };
     let duration_s = parse_duration_s(parts[3])?;
     Ok(PulseTrigger { channel, high, mode, duration_s })
+}
+
+pub fn parse_analog_trigger(spec: &str) -> Result<AnalogTrigger, CliError> {
+    let wrong = || CliError(format!("Invalid analog trigger '{spec}' (expected <input>:<rising|falling>:<volts>, e.g. 4:rising:1.5)"));
+    let parts: Vec<&str> = spec.split(':').map(str::trim).collect();
+    let [input, edge, volts] = parts[..] else { return Err(wrong()) };
+    let channel = input.trim_start_matches(['A', 'a']).parse().map_err(|_| wrong())?;
+    let rising = match edge.to_ascii_lowercase().as_str() {
+        "rising" => true,
+        "falling" => false,
+        _ => return Err(wrong()),
+    };
+    let level = volts.trim_end_matches(['V', 'v']).trim().parse().map_err(|_| wrong())?;
+    Ok(AnalogTrigger { channel, rising, level })
 }
 
 fn resolve_channel_field(
@@ -899,6 +914,9 @@ mod tests {
         assert!(parse_trigger_terms(&["D64=rising".into()]).is_err());
         assert!(parse_trigger_terms(&["D0=bogus".into()]).is_err());
 
+        let at = parse_analog_trigger("A12:falling:-0.5V").unwrap();
+        assert_eq!((at.channel, at.rising, at.level), (12, false, -0.5));
+        assert!(["4:rising", "x:rising:1", "4:up:1", "4:rising:high"].iter().all(|s| parse_analog_trigger(s).is_err()));
         let pt = parse_pulse_trigger("D2:low:greater:25us").unwrap();
         assert_eq!(pt.channel, 2);
         assert!(!pt.high);

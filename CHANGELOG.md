@@ -14,6 +14,7 @@
 - **Faster drawing while recording**: Waveforms follow a running capture more smoothly and with far less processor load, above all in large windows and with several devices. While recording, Issues and Stats refresh about once a second.
 - **Analog rates**: On devices that offer it, the new Channels menu chooses which inputs to record as analog and at what sample rate, which can be lower or higher than the digital one. Analog and digital stay lined up in the view, in measurements and in `.sr` files. The demo devices offer it, and `edgewise capture` has `--analog` and `--analog-rate`.
 - **Choosing channels**: The same menu picks the digital channels to record, on devices that can't record all of them at every rate. It shows how many fit; with too many on, Start stays off and says why. Channels that weren't recorded no longer show as flat low lines, and files, statistics and comparisons leave them out. With no digital channels on, only analog is recorded. The demo devices offer it, the first one now also at 200 MS/s, where only four channels fit. On the command line, use `--digital 0,4,8` or `--digital none`.
+- **Analog level trigger**: The Trigger menu can start a capture when an analog input rises or falls through a voltage, also with only analog channels on, and in captures from several devices. On the command line, use `--analog-trigger A1:rising:1.5`.
 
 ## v1.0.0-beta.11 — Native OLS/SUMP Serial Driver & Smooth Serial Device Discovery
 

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { chosenDevices, setDeviceOption, setDigitalChannels, type ChosenDevice } from '../actions'
+import { chosenDevices, setAnalogChannels, setDeviceOption, setDigitalChannels, type ChosenDevice } from '../actions'
 import { digitalLimit, fmtChannels } from '../analog'
 import { joinChannel } from '../devices'
 import { fmtRate } from '../format'
@@ -30,7 +30,6 @@ function ChannelsForm({ slot, chosen: { device, digital, analog, samplerate, rat
   const spec = device.analog
   const limit = digitalLimit(device, samplerate, analog)
   const toggle = (list: number[], i: number) => (list.includes(i) ? list.filter((c) => c !== i) : [...list, i].sort((a, b) => a - b))
-  const setAnalog = (patch: Partial<AnalogSettings>) => setDeviceOption(slot, { analog: { ...analog!, ...patch } })
   const effect =
     problem ?? (digital?.length === 0 ? `Analog only, at ${fmtRate(rate)}` : `Digital: ${digital?.length} on, up to ${limit} at ${fmtRate(samplerate)}`)
   return (
@@ -80,7 +79,7 @@ function ChannelsForm({ slot, chosen: { device, digital, analog, samplerate, rat
                   type="checkbox"
                   aria-label={`Analog A${i}`}
                   checked={analog.channels.includes(i)}
-                  onChange={() => setAnalog({ channels: toggle(analog.channels, i) })}
+                  onChange={() => setAnalogChannels(slot, toggle(analog.channels, i))}
                 />
                 <span>{name}</span>
               </label>
@@ -92,7 +91,7 @@ function ChannelsForm({ slot, chosen: { device, digital, analog, samplerate, rat
               aria-label="Analog sample rate"
               value={analog.samplerate}
               disabled={analog.channels.length === 0}
-              onChange={(e) => setAnalog({ samplerate: Number(e.target.value) })}
+              onChange={(e) => setDeviceOption(slot, { analog: { ...analog, samplerate: Number(e.target.value) } })}
             >
               {spec.samplerates.map((r) => (
                 <option key={r} value={r}>
