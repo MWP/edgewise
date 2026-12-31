@@ -74,7 +74,7 @@ Hover over any digital pulse to read its **High/Low width, Period, Frequency, an
 
 ### Smooth Navigation, Marquee Zoom & Keyboard Paging
 
-Scroll to zoom, drag to pan, `Shift`-drag or right-drag a cyan **box/marquee zoom** region with live `Δt` / frequency HUD, press `PageUp`/`PageDown` or `Shift+Arrow` to page across long traces, `T` to glide to the trigger, or `F` to fit the whole capture. Hold `⌘` (or `Ctrl`) and click any signal burst or decoded packet for a smooth van Wijk & Nuij camera glide backed by per-chunk 32-ary Rust summary trees so zooming across millions of samples stays at 60 fps.
+Scroll to zoom (up close, a dot marks each recorded sample), drag to pan, `Shift`-drag or right-drag a cyan **box/marquee zoom** region with live `Δt` / frequency HUD, press `PageUp`/`PageDown` or `Shift+Arrow` to page across long traces, `T` to glide to the trigger, or `F` to fit the whole capture. Hold `⌘` (or `Ctrl`) and click any signal burst or decoded packet for a smooth van Wijk & Nuij camera glide backed by per-chunk 32-ary Rust summary trees so zooming across millions of samples stays at 60 fps.
 
 ![Smooth van Wijk and Nuij camera glide diving from a 100 ms overview straight into decoded I²C and SPI transactions](docs/media/glide-zoom.gif)
 

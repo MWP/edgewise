@@ -361,6 +361,25 @@ function drawRuler(
   }
 }
 
+/** Samples get a dot each once they are this far apart (CSS px). */
+const DOT_SPACING = 8
+
+/** Dots on the recorded samples of a trace; `y` is null where there is no value. */
+function drawSampleDots(ctx: CanvasRenderingContext2D, color: string, n: number, spacing: number, x: (i: number) => number, y: (i: number) => number | null) {
+  if (spacing < DOT_SPACING) return
+  const r = Math.min(3.5, 1.5 + spacing / 16)
+  ctx.fillStyle = color
+  ctx.beginPath()
+  for (let i = 0; i < n; i++) {
+    const py = y(i)
+    if (py === null) continue
+    const px = x(i)
+    ctx.moveTo(px + r, py)
+    ctx.arc(px, py, r, 0, Math.PI * 2)
+  }
+  ctx.fill()
+}
+
 function drawChannel(
   ctx: CanvasRenderingContext2D,
   dpr: number,
@@ -413,6 +432,15 @@ function drawChannel(
         runStart = -1
       }
     }
+    // A sample is taken at the start of its step.
+    drawSampleDots(
+      ctx,
+      color,
+      n,
+      invSpp,
+      (i) => (first + i - f.view.start) * invSpp,
+      (i) => ((words[i * wpf + wordOff] & bit) !== 0 ? hi : lo)
+    )
     return
   }
 
@@ -948,6 +976,14 @@ function drawAnalogTrack(
         }
       }
       ctx.stroke()
+      drawSampleDots(
+        ctx,
+        color,
+        aw.data.length,
+        invSpp,
+        (i) => (aw.first + i - f.view.start) * invSpp,
+        (i) => (Number.isFinite(aw.data[i]) ? vy(aw.data[i]) : null)
+      )
     } else {
       const cols = aw.data.length >>> 1
       const colW = 1 / dpr
