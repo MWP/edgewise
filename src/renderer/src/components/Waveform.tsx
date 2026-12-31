@@ -2,6 +2,7 @@ import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactElem
 import { ArrowDownRight, ArrowUpDown, ArrowUpRight, ChevronsDown, ChevronsUp, EyeOff, FolderOpen, FolderTree, GripVertical, Rows3, Sparkles, Zap } from 'lucide-react'
 import { bridge, engine } from '../api'
 import {
+  autoLayoutHeight,
   addMarker,
   clearMarkers,
   cycleTrigger,
@@ -24,12 +25,13 @@ import {
   zoomAt,
   zoomToSpan
 } from '../actions'
-import { annKey, drawFrame, type Burst, type Frame, type Highlight, type Marquee } from '../draw'
+import { analogRange, annKey, drawFrame, type Burst, type Frame, type Highlight, type Marquee } from '../draw'
 import { fmtFreq, fmtTime } from '../format'
 import { heightKey, layoutRows, rowTrackKey, RULER_H, type Row } from '../layout'
 import { getPrimaryMarkerSample } from '../markers'
 import { get, PALETTE, set, useStore, type Hover } from '../store'
 import type { AnalogChannel, Annotation, BusFormat, BusSpan, BusTrack, Channel, ScalarStateSpan, TriggerCondition } from '../types'
+import { ChannelMenu } from './ChannelMenu'
 import { annotationAt } from '../view'
 
 const TRIGGER_ICON: Record<TriggerCondition, ReactElement> = {
@@ -86,9 +88,11 @@ export function Waveform() {
   const reverseChannels = useStore((s) => s.reverseChannels)
   const trackOrder = useStore((s) => s.trackOrder)
   const rowHeights = useStore((s) => s.rowHeights)
+  const autoLayout = useStore((s) => s.autoLayout)
+  const fitHeight = useStore(autoLayoutHeight)
   const rows = useMemo(
-    () => layoutRows(channels, decoders, { decoderPlacement, reverseChannels, trackOrder, buses, analogChannels, rowHeights }),
-    [channels, analogChannels, decoders, buses, decoderPlacement, reverseChannels, trackOrder, rowHeights]
+    () => layoutRows(channels, decoders, { decoderPlacement, reverseChannels, trackOrder, buses, analogChannels, rowHeights, fitHeight }),
+    [channels, analogChannels, decoders, buses, decoderPlacement, reverseChannels, trackOrder, rowHeights, fitHeight]
   )
   const totalH = (rows.at(-1)?.y ?? 0) + (rows.at(-1)?.h ?? 0)
 
@@ -106,6 +110,8 @@ export function Waveform() {
   const dragKeyRef = useRef<string | null>(null)
   const [dropTarget, setDropTarget] = useState<string | null>(null)
   const [layoutOpen, setLayoutOpen] = useState(false)
+  const [menu, setMenu] = useState<{ x: number; y: number; row: Row | null } | null>(null)
+  const closeMenu = useCallback(() => setMenu(null), [])
 
   useEffect(() => {
     if (!layoutOpen) return
@@ -416,7 +422,8 @@ export function Waveform() {
         causalBottleneckHop: st.pipeline.report?.bottleneckHopIndex ?? null,
         scalarStates: c.scalarStates,
         busSpans: c.busSpans,
-        analogWaves: c.analogWaves
+        analogWaves: c.analogWaves,
+        analogRanges: st.analogRanges
       })
     } finally {
       d.busy = false
@@ -446,7 +453,7 @@ export function Waveform() {
       const cv = canvasRef.current!
       cv.width = Math.round(r.width * dpr)
       cv.height = Math.round(r.height * dpr)
-      set({ plotWidth: r.width })
+      set({ plotWidth: r.width, plotHeight: r.height })
       requestDraw()
     })
     ro.observe(el)
@@ -908,6 +915,13 @@ export function Waveform() {
           requestDraw()
           requestHover()
         }}
+        onContextMenu={(e) => {
+          const target = e.target as Element
+          if (target.closest('input')) return
+          e.preventDefault()
+          const key = target.closest<HTMLElement>('[data-track-key]')?.dataset.trackKey
+          setMenu({ x: e.clientX, y: e.clientY, row: rows.find((r) => rowTrackKey(r) === key) ?? null })
+        }}
       >
         <div className="gutter-head" style={{ height: RULER_H }}>
           <span>Channels</span>
@@ -940,7 +954,7 @@ export function Waveform() {
             </button>
           </div>
         </div>
-        <div style={{ height: totalH + 40, position: 'relative' }}>
+        <div style={{ height: totalH + (autoLayout ? 0 : 40), position: 'relative' }}>
           {rows.map((r, idx) => {
             const key = rowTrackKey(r)
             const isTarget = dropTarget === key && dragKey !== key
@@ -1028,6 +1042,14 @@ export function Waveform() {
           })}
         </div>
       </div>
+      {menu && (
+        <ChannelMenu
+          key={`${menu.x},${menu.y}`}
+          {...menu}
+          visibleRange={(r) => analogRange(r.analog.min, r.analog.max, cache.current.analogWaves.get(r.analog.index) ?? null)}
+          onClose={closeMenu}
+        />
+      )}
       {layoutOpen && (
         <div className="popover layout-menu" ref={layoutMenuRef}>
           <div className="popover-title">Track layout</div>
@@ -1060,13 +1082,13 @@ export function Waveform() {
             </div>
           </div>
           <div className="layout-foot">
-            <span className="muted">Drag any channel or decoder row in the gutter to reorder. Drag the bottom edge of a channel to resize it.</span>
+            <span className="muted">Drag any channel or decoder row in the gutter to reorder. Drag the bottom edge of a channel to resize it. Right-click a channel for more.</span>
             {trackOrder.length > 0 && (
               <button className="link" onClick={resetTrackOrder}>
                 Reset order
               </button>
             )}
-            {Object.keys(rowHeights).length > 0 && (
+            {(autoLayout || Object.keys(rowHeights).length > 0) && (
               <button className="link" onClick={resetRowHeights}>
                 Reset heights
               </button>

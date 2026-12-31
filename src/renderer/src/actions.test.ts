@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import type { DeviceInfo, Status } from './types'
+import type { AnalogChannel, DeviceInfo, Status } from './types'
 
 vi.mock('./api', () => ({
   bridge: {
@@ -77,7 +77,10 @@ import {
   reorderTrack,
   resetSettings,
   resetSigrokInitForTests,
+  matchRowHeights,
   resetRowHeights,
+  setAnalogRange,
+  setAutoLayout,
   resetTrackOrder,
   setRowHeight,
   restoreSettings,
@@ -99,6 +102,7 @@ import {
   zoomToSpan
 } from './actions'
 import { toSaved } from './settings'
+import { RULER_H } from './layout'
 import { makeChannels, useStore } from './store'
 
 function device(id: string, overrides: Partial<DeviceInfo> = {}): DeviceInfo {
@@ -736,6 +740,49 @@ describe('row heights', () => {
     expect(useStore.getState().rowHeights).toEqual({ 'an:A0': 44 })
     resetRowHeights()
     expect(toSaved(useStore.getState()).rowHeights).toBeUndefined()
+  })
+
+  const analog = (index: number, visible = true): AnalogChannel => ({ index, name: `A${index}`, unit: 'V', color: '#fff', visible, samples: 1, min: 0, max: 1 })
+
+  it('gives all channels, or those of one type, the height of one', () => {
+    const [d0, d1] = makeChannels(2)
+    useStore.setState({ channels: [d0, { ...d1, visible: false }], analogChannels: [analog(0), analog(1, false)] })
+    setRowHeight('ch:0', 100)
+    matchRowHeights('ch:0', true)
+    expect(useStore.getState().rowHeights).toEqual({ 'ch:0': 100, 'ch:1': 100 })
+    matchRowHeights('an:A0', false)
+    expect(useStore.getState().rowHeights).toEqual({ 'ch:0': 72, 'ch:1': 72, 'an:A0': 72, 'an:A1': 72 })
+    setRowHeight('ch:0', 30)
+    matchRowHeights('ch:0', false)
+    expect(useStore.getState().rowHeights).toEqual({ 'ch:0': 30, 'ch:1': 30, 'an:A0': 44, 'an:A1': 44 })
+  })
+
+  it('leaves auto-layout with the heights on screen, or with the old ones when switched off', () => {
+    // 44 + 44 + 72 = 160 px of channels in a plot with room for 320 below the ruler.
+    useStore.setState({ channels: makeChannels(2), analogChannels: [analog(0)], plotHeight: 320 + RULER_H })
+    setAutoLayout(true)
+    expect(toSaved(useStore.getState())).toMatchObject({ autoLayout: true })
+    expect(useStore.getState().rowHeights).toEqual({})
+    setRowHeight('ch:0', 200)
+    expect(useStore.getState()).toMatchObject({ autoLayout: false, rowHeights: { 'ch:0': 200, 'ch:1': 88, 'an:A0': 144 } })
+
+    setAutoLayout(true)
+    setAutoLayout(false)
+    expect(useStore.getState().rowHeights).toEqual({ 'ch:0': 200, 'ch:1': 88, 'an:A0': 144 })
+
+    setAutoLayout(true)
+    resetRowHeights()
+    expect(useStore.getState()).toMatchObject({ autoLayout: false, rowHeights: {} })
+    setAutoLayout(true)
+    matchRowHeights('ch:0', true)
+    expect(useStore.getState()).toMatchObject({ autoLayout: false, rowHeights: { 'ch:0': 88, 'ch:1': 88, 'an:A0': 144 } })
+  })
+
+  it('fixes and frees the scale of analog channels by unit', () => {
+    setAnalogRange('V', [0, 5])
+    setAnalogRange('A', [0, 1])
+    setAnalogRange('V', null)
+    expect(useStore.getState().analogRanges).toEqual({ A: [0, 1] })
   })
 })
 

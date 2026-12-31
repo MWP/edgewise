@@ -1154,6 +1154,46 @@ input[type='checkbox'] {
   width: 248px;
 }
 
+.context-menu {
+  position: fixed;
+  width: max-content;
+  padding: 5px;
+  display: flex;
+  flex-direction: column;
+}
+
+.context-menu button {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px 6px 7px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-2);
+  font-size: 12px;
+  text-align: left;
+}
+
+.context-menu button:hover,
+.context-menu button:focus {
+  outline: none;
+  background: var(--accent-soft);
+  color: var(--text);
+}
+
+.context-menu .menu-check {
+  display: inline-flex;
+  width: 14px;
+}
+
+.context-menu hr {
+  width: 100%;
+  margin: 4px 0;
+  border: 0;
+  border-top: 1px solid var(--border);
+}
+
 .layout-row {
   display: flex;
   flex-direction: column;

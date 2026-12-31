@@ -26,6 +26,8 @@ export interface LayoutOptions {
   analogChannels?: AnalogChannel[]
   /** Heights set by the user, by `heightKey`. */
   rowHeights?: Record<string, number>
+  /** Scale the resizable rows by one factor so that all rows together have this height. */
+  fitHeight?: number
 }
 
 /**
@@ -34,16 +36,56 @@ export interface LayoutOptions {
  */
 export function heightKey(r: Row): string | null {
   if (r.kind === 'channel') return channelTrackKey(r.ch.index)
-  if (r.kind === 'analog') return `an:${r.analog.name}`
+  if (r.kind === 'analog') return analogHeightKey(r.analog.name)
   return null
+}
+
+export function analogHeightKey(name: string): string {
+  return `an:${name}`
 }
 
 export function isHeightKey(key: string): boolean {
   return /^(?:ch:\d+|an:.+)$/.test(key)
 }
 
+const minRowHeight = (key: string) => (key.startsWith('an:') ? MIN_ANALOG_H : MIN_CH_H)
+
 export function clampRowHeight(key: string, h: number): number {
-  return Math.round(Math.min(MAX_ROW_H, Math.max(key.startsWith('an:') ? MIN_ANALOG_H : MIN_CH_H, h)))
+  return Math.round(Math.min(MAX_ROW_H, Math.max(minRowHeight(key), h)))
+}
+
+/** Scales the resizable rows in place; ones that would get too low stay at their minimum. */
+function fitRows(rows: Row[], height: number) {
+  let room = Math.floor(height)
+  let scaled: { row: Row; min: number }[] = []
+  for (const row of rows) {
+    const key = heightKey(row)
+    if (key === null) room -= row.h
+    else scaled.push({ row, min: minRowHeight(key) })
+  }
+  let factor = 1
+  for (;;) {
+    factor = room / scaled.reduce((sum, { row }) => sum + row.h, 0)
+    const low = scaled.filter(({ row, min }) => row.h * factor < min)
+    if (low.length === 0) break
+    for (const { row, min } of low) {
+      row.h = min
+      room -= min
+    }
+    scaled = scaled.filter((s) => !low.includes(s))
+  }
+  // Rounding the edges rather than the heights makes the total come out exactly.
+  let edge = 0
+  for (const { row } of scaled) {
+    const next = edge + row.h * factor
+    row.h = Math.round(next) - Math.round(edge)
+    edge = next
+  }
+  let y = 0
+  for (const row of rows) {
+    row.y = y
+    y += row.h
+  }
 }
 
 export function channelTrackKey(index: number): string {
@@ -295,5 +337,6 @@ export function layoutRows(channels: Channel[], decoders: DecoderInst[], opts: L
     if (key !== null && Object.hasOwn(heights, key)) row.h = heights[key]
     y += row.h
   }
+  if (opts.fitHeight !== undefined) fitRows(rows, opts.fitHeight)
   return rows
 }

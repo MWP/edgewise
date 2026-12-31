@@ -297,6 +297,38 @@ The user SHALL be able to drag the bottom edge of a digital or analog channel's 
 - **WHEN** the user double-clicks the bottom edge of a resized channel's label
 - **THEN** that channel returns to its default height and other channels keep theirs
 
+### Requirement: Channel list menu
+Right-clicking the channel list SHALL open a menu at the pointer that stays inside the window, works with the keyboard, and closes on Escape, a click elsewhere or a choice. "Auto-layout" SHALL be offered everywhere in the list, the "Zoom" items on digital and analog channels, and the voltage range items on analog channels only.
+
+#### Scenario: Menu on a digital channel
+- **WHEN** the user right-clicks D0's label
+- **THEN** the menu offers Auto-layout, Zoom channels to match and Zoom similar channels to match, and no voltage range items
+
+### Requirement: Auto-layout
+With Auto-layout on, the heights of all digital and analog channels SHALL be scaled by one factor so that the rows fill the window height, also when the window is resized or rows are added or hidden. Decoder and bus rows SHALL keep their height, and channels SHALL NOT go below their minimum height; the list scrolls if they do not fit. Switching it off SHALL restore the earlier heights. Changing a height by hand or with a "Zoom" item SHALL switch it off and keep the other rows as they are on screen.
+
+#### Scenario: Fill the window
+- **WHEN** the user turns Auto-layout on and then makes the window taller
+- **THEN** the rows fill the window height both times, with analog rows still taller than digital ones
+
+#### Scenario: Resize a row while it is on
+- **WHEN** the user drags the bottom edge of D0's label
+- **THEN** Auto-layout is off, D0 has the new height and the other rows keep theirs
+
+### Requirement: Match channel heights
+"Zoom channels to match" SHALL give all digital and analog channels the height of the clicked one, and "Zoom similar channels to match" only those of the same type, within each type's limits.
+
+#### Scenario: Match digital channels only
+- **WHEN** the user makes D0 taller and chooses Zoom similar channels to match on it
+- **THEN** all digital channels have D0's height and analog channels keep theirs
+
+### Requirement: Match voltage range
+"Match voltage range" SHALL fix the voltage scale of all analog channels with the same unit to the one that fits the visible signal of the clicked channel. It SHALL stay fixed while zooming, panning and capturing again, until the user chooses "Automatic voltage range", opens a file or resets the capture settings. A signal outside the scale SHALL be cut off at the edge of its row.
+
+#### Scenario: Compare two analog channels
+- **WHEN** the user chooses Match voltage range on A0 and then zooms in
+- **THEN** A0 and A1 show the same voltage scale before and after zooming
+
 ### Requirement: Multi-bit bus tracks and 4-state X/Z rendering
 Simulation multi-bit vectors SHALL render as dedicated bus tracks with beveled diamond/trapezoid value spans, an inline per-bus radix selector (`Hex`, `Dec`, `Signed`, `Bin`, `ASCII`), `$scope` hover readouts, and dense transition coalescing when zoomed out. Scalar digital channels and multi-bit bus spans containing 4-state logic SHALL visibly distinguish `X` (unknown, red hatched band) and `Z` (high-impedance, amber floating midline) from standard `0` and `1` logic levels in both Dark and Light themes.
 

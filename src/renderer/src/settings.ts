@@ -38,6 +38,8 @@ export interface Saved {
   trackOrder?: string[]
   /** Optional row heights in pixels set by the user (omitted when none). */
   rowHeights?: Record<string, number>
+  /** Optional: scale the channels to the window height (omitted when off). */
+  autoLayout?: boolean
   decoders: SavedDecoder[]
 }
 
@@ -81,7 +83,7 @@ export function clampThreshold(v: number, min: number, max: number, step = 0.1):
 
 export function toSaved(
   s: Pick<State, 'deviceId' | 'samplerate' | 'duration' | 'pretrigger' | 'pretriggerTime' | 'channels' | 'decoders'> &
-    Partial<Pick<State, 'decoderPlacement' | 'reverseChannels' | 'trackOrder' | 'voltageThreshold' | 'rowHeights'>>
+    Partial<Pick<State, 'decoderPlacement' | 'reverseChannels' | 'trackOrder' | 'voltageThreshold' | 'rowHeights' | 'autoLayout'>>
 ): Saved {
   // Store channels indexed by hardware index for backward compatibility with v1 settings.
   const byIndex: (SavedChannel | null)[] = Array.from({ length: s.channels.length }, () => null)
@@ -122,6 +124,7 @@ export function toSaved(
     ...(s.reverseChannels ? { reverseChannels: true } : {}),
     ...(savedTrackOrder.length > 0 ? { trackOrder: savedTrackOrder } : {}),
     ...(s.rowHeights && Object.keys(s.rowHeights).length > 0 ? { rowHeights: s.rowHeights } : {}),
+    ...(s.autoLayout ? { autoLayout: true } : {}),
     decoders: s.decoders.map(({ config, visible }) => {
       if (isStackedConfig(config)) {
         const parentIndex = decIdToIdx.get(config.parentId)
@@ -223,6 +226,7 @@ export function parseSaved(text: string | null): Saved | null {
     reverseChannels,
     trackOrder,
     rowHeights,
+    autoLayout,
     decoders
   } = v
   const parsedOrder =
@@ -261,6 +265,7 @@ export function parseSaved(text: string | null): Saved | null {
     ...(parsedReverse ? { reverseChannels: parsedReverse } : {}),
     ...(parsedTrackOrder && parsedTrackOrder.length > 0 ? { trackOrder: parsedTrackOrder } : {}),
     ...(parsedHeights.length > 0 ? { rowHeights: Object.fromEntries(parsedHeights) } : {}),
+    ...(autoLayout === true ? { autoLayout } : {}),
     decoders: Array.isArray(decoders) ? decoders.map(parseDecoder).filter((d): d is SavedDecoder => d !== null) : []
   }
 }

@@ -3,8 +3,8 @@ import { describe, expect, it, vi } from 'vitest'
 vi.mock('./api', () => ({ bridge: {}, engine: {} }))
 
 import { DECODER_DEFAULTS } from './actions'
-import { drawFrame } from './draw'
-import { CH_H, channelTrackKey, DEC_H, decoderTrackKey, layoutRows, rowTrackKey } from './layout'
+import { analogRange, drawFrame } from './draw'
+import { CH_H, channelTrackKey, DEC_H, decoderTrackKey, layoutRows, rowTrackKey, type Row } from './layout'
 import { makeChannels } from './store'
 import type { AnalogChannel, CausalTrace, DecoderInst } from './types'
 
@@ -37,6 +37,27 @@ describe('layoutRows', () => {
       ['ch:1', 100 + 2 * DEC_H, CH_H],
       ['an:0', 100 + 2 * DEC_H + CH_H, 200]
     ])
+  })
+
+  it('scales channels and analog tracks by one factor to a given height', () => {
+    const analog = { index: 0, name: 'A0', unit: 'V', color: '#fff', visible: true, samples: 1, min: 0, max: 1 } as AnalogChannel
+    const fit = (fitHeight: number, rowHeights = {}) =>
+      layoutRows(makeChannels(3), [uartDec(1)], { analogChannels: [analog], rowHeights, fitHeight })
+    const total = (rows: Row[]) => rows.at(-1)!.y + rows.at(-1)!.h
+    const heights = (rows: Row[]) => Object.fromEntries(rows.map((r) => [rowTrackKey(r), r.h]))
+
+    // 3 × 44 + 72 = 204 px of channels, doubled, plus two decoder rows that keep their height.
+    expect(heights(fit(408 + 2 * DEC_H))).toEqual({ 'ch:0': 88, 'dec:1:0': DEC_H, 'dec:1:1': DEC_H, 'ch:1': 88, 'ch:2': 88, 'an:0': 144 })
+    expect(heights(fit(496 + 2 * DEC_H, { 'ch:0': 88 }))['ch:0']).toBe(176)
+    for (const h of [333, 401.7, 1000, 2000]) {
+      const rows = fit(h)
+      expect(total(rows)).toBe(Math.floor(h))
+      rows.slice(1).forEach((r, i) => expect(r.y).toBe(rows[i].y + rows[i].h))
+    }
+    // The tall one gives way once the others are at their minimum of 28 and 44.
+    expect(heights(fit(200 + 2 * DEC_H, { 'ch:0': 400 }))).toMatchObject({ 'ch:0': 100, 'ch:1': 28, 'ch:2': 28, 'an:0': 44 })
+    expect(heights(fit(50))).toMatchObject({ 'ch:0': 28, 'ch:1': 28, 'ch:2': 28, 'an:0': 44 })
+    expect(layoutRows([], [], { fitHeight: 500 })).toEqual([])
   })
 
   it('places decoders directly below the last visible channel they read by default', () => {
@@ -328,5 +349,14 @@ describe('layoutRows', () => {
       'ch:2',
       'ch:3'
     ])
+  })
+})
+
+describe('analogRange', () => {
+  it('fits the visible signal with room around it, or else the whole capture', () => {
+    const near = (got: number[], want: number[]) => want.forEach((w, i) => expect(got[i]).toBeCloseTo(w))
+    near(analogRange(0, 10, { data: new Float32Array([1, NaN, 3]) }), [0.8, 3.2])
+    near(analogRange(0, 10, null), [-1, 11])
+    near(analogRange(2, 2, null), [1.4, 2.6])
   })
 })
