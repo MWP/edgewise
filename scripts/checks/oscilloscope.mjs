@@ -43,6 +43,10 @@ export default async ({ page, shot }) => {
   expect(s.samples === 200_000 && s.frames === 0, 'one capture fills the chosen time')
   expect(Math.abs((await span(1)) - 3) < 0.1, 'the sine spans 3 V')
 
+  const levels = field('Threshold')
+  expect((await levels.locator('option').evaluateAll((all) => all.map((o) => o.value))).join() === '0.6,1.5,2.5', 'only the thresholds the device has')
+  await levels.selectOption('2.5')
+
   await volts.click()
   await page.getByLabel('A1 volts per division').selectOption('200')
   await page.getByLabel('A1 coupling').selectOption('ac')
@@ -52,6 +56,7 @@ export default async ({ page, shot }) => {
   await trigger('1r', '0.5')
   await start.click()
   s = await done()
+  await page.getByText(/^A1 goes beyond its range/).waitFor()
   expect(Math.abs((await span(1)) - 2.04) < 0.1, 'a range that is too small cuts the signal off')
   expect(Math.abs((await call('analogValueAt', 1, s.trigger)) - 0.5) < 0.02, 'the capture has its trigger at the level')
 
@@ -86,6 +91,7 @@ export default async ({ page, shot }) => {
 
   await trigger('1r', '0.5')
   await device.tick('demo')
+  expect((await page.getByLabel(/^Demo scope.* logic level$/).inputValue()) === '2.5', 'the threshold is set per device')
   await device.close()
   expect((await repeat.count()) === 0, 'several devices do not repeat')
   await field('Duration').selectOption('0.1')

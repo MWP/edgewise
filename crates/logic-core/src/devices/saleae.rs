@@ -857,6 +857,27 @@ fn firmware_imported(fw_dirs: &[PathBuf]) -> bool {
             .any(|spec| find_cached_file(fw_dirs, spec.cache_name).is_some())
 }
 
+/// Reads the library that holds Saleae's firmware from the given Logic 2, or from an
+/// installed one. Returns its name for messages, and its contents.
+pub(super) fn read_logic2_library(fw_dirs: &[PathBuf], source_path: Option<&Path>) -> Result<(String, Vec<u8>), String> {
+    let source = match source_path {
+        Some(p) => resolve_explicit_source(p)?,
+        None => find_saleae_source(fw_dirs).ok_or(
+            "Saleae Logic 2 wasn't found in the standard install location. Install it from saleae.com, or select your Saleae Logic 2 AppImage or libgraph_server_shared library.",
+        )?,
+    };
+    read_saleae_source_blob(&source)
+}
+
+/// Imports what the device needs that is missing `file`. Call it only after the user has
+/// explicitly agreed to the copy.
+pub fn import_file_from_logic2(fw_dirs: &[PathBuf], source_path: Option<&Path>, file: &str) -> Result<usize, String> {
+    if file.starts_with("saleae-logic8") {
+        return import_from_logic2_path(fw_dirs, source_path);
+    }
+    Err(format!("Edgewise can't import {file} from Saleae Logic 2"))
+}
+
 /// Copies the Logic 8 FX2 firmware and every FPGA bitstream it can find out of
 /// an installed Saleae Logic 2 into the first firmware folder, and returns how
 /// many files it wrote. Those files are Saleae's, so call this only after the
@@ -869,13 +890,7 @@ pub fn import_from_logic2(fw_dirs: &[PathBuf]) -> Result<usize, String> {
 /// (an `.AppImage`, install directory, or `libgraph_server_shared.*` library).
 pub fn import_from_logic2_path(fw_dirs: &[PathBuf], source_path: Option<&Path>) -> Result<usize, String> {
     let dir = fw_dirs.first().ok_or("No firmware folder to import into")?;
-    let source = match source_path {
-        Some(p) => resolve_explicit_source(p)?,
-        None => find_saleae_source(fw_dirs).ok_or(
-            "Saleae Logic 2 wasn't found in the standard install location. Install it from saleae.com, or select your Saleae Logic 2 AppImage or libgraph_server_shared library.",
-        )?,
-    };
-    let (label, blob) = read_saleae_source_blob(&source)?;
+    let (label, blob) = read_logic2_library(fw_dirs, source_path)?;
     let hex = extract_fx2_hex_from_library(&blob)
         .ok_or_else(|| format!("Could not locate Logic 8 FX2 firmware inside {label}"))?;
     std::fs::create_dir_all(dir).map_err(|e| format!("Creating {}: {e}", dir.display()))?;
@@ -1654,6 +1669,14 @@ mod tests {
                 .unwrap_or_else(|| panic!("missing bitstream for rev {rev}"));
             assert!(bs.len() > 200_000, "rev {rev} bitstream too small: {}", bs.len());
         }
+    }
+
+    #[test]
+    fn only_known_firmware_is_imported() {
+        let dirs = [std::env::temp_dir()];
+        assert!(import_file_from_logic2(&dirs, None, "other.fw").unwrap_err().contains("can't import other.fw"));
+        let missing = import_file_from_logic2(&dirs, Some(Path::new("/nonexistent/Logic")), LOGIC8_FX2_CACHE);
+        assert!(!missing.unwrap_err().contains("can't import"));
     }
 
     #[test]

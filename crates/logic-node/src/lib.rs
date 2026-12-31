@@ -291,12 +291,12 @@ impl Engine {
         self.inner.set_firmware_dirs(dirs.into_iter().map(PathBuf::from).collect());
     }
 
-    /// Copies Saleae Logic 8 firmware out of an installed Saleae Logic 2. Call only
+    /// Copies the missing firmware `file` out of an installed Saleae Logic 2. Call only
     /// after the user has agreed to it. Returns the number of files written.
     #[napi]
-    pub fn import_saleae_firmware(&self, source_path: Option<String>) -> Result<u32> {
+    pub fn import_saleae_firmware(&self, file: String, source_path: Option<String>) -> Result<u32> {
         self.inner
-            .import_saleae_firmware(source_path.map(PathBuf::from))
+            .import_saleae_firmware(source_path.map(PathBuf::from), &file)
             .map(|n| n as u32)
             .map_err(Error::from_reason)
     }
@@ -361,6 +361,12 @@ impl Engine {
     #[napi]
     pub fn start(&self, opts: Value) -> Result<()> {
         self.inner.start(from_json(opts)?).map_err(err)
+    }
+
+    /// Ends the capture and closes devices that stay open between captures.
+    #[napi]
+    pub fn shutdown(&self) {
+        self.inner.shutdown();
     }
 
     /// New settings for a repeating run.

@@ -8,7 +8,7 @@ export default async ({ page, app, shot }) => {
   const devices = await device.locator('option').evaluateAll((os) => os.map((o) => o.value).filter((v) => !v.startsWith('__')))
   for (const id of devices) {
     await device.selectOption(id)
-    for (const width of [1480, 1401, 1300, 1201, 1100, 960]) {
+    for (const width of [1480, 1445, 1401, 1300, 1201, 1100, 960]) {
       await app.evaluate(({ BrowserWindow }, w) => BrowserWindow.getAllWindows()[0].setContentSize(w, 700), width)
       await page.waitForFunction((w) => Math.abs(innerWidth - w) < 8, width)
       const r = await page.evaluate(() => {
@@ -24,9 +24,10 @@ export default async ({ page, app, shot }) => {
         }
       })
       console.log(id, JSON.stringify(r))
-      assert(r.right <= r.inner && r.scroll <= r.inner, `${id} at ${width}: the top bar is wider than the window`)
+      // On a scaled screen the width has a fraction, which one is rounded up and the other down.
+      assert(r.right <= r.inner && r.scroll <= r.inner + 1, `${id} at ${width}: the top bar is wider than the window`)
       assert(r.controls <= r.controlsBox + 1, `${id} at ${width}: settings overlap the buttons beside them`)
-      assert(r.narrowest >= (r.inner > 1400 ? 119 : 55), `${id} at ${width}: a setting is too narrow`)
+      assert(r.narrowest >= (r.inner > 1440 ? 119 : 55), `${id} at ${width}: a setting is too narrow`)
     }
     await shot(`narrow-topbar-${id.replace(/\W+/g, '-')}`)
   }

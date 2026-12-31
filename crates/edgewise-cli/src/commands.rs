@@ -1073,6 +1073,9 @@ fn capture_together(engine: &Engine, args: CaptureArgs) -> Result<CliOutcome, Cl
         }
         emit_output(None, &text)?;
     }
+    if let Some(notice) = &status.notice {
+        eprintln!("note: {notice}");
+    }
     if !problems.is_empty() {
         // What the others recorded is saved, but a script has to notice.
         return Err(CliError(format!("{}. The rest was saved to {}", problems.join(". "), summary.output)));

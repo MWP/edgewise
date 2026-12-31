@@ -33,7 +33,7 @@ import {
   restoreSessionUnifiedMarkers
 } from './session'
 import {
-  clampThreshold,
+  fitThreshold,
   fitToDevice,
   loadPairedSerialDevices,
   fitMoreDevice,
@@ -515,12 +515,7 @@ export function selectDevice(id: string, keepOthers = false) {
       : {}
   const thresholdPatch = dev.voltageThreshold
     ? {
-        voltageThreshold: clampThreshold(
-          get().voltageThreshold,
-          dev.voltageThreshold.min,
-          dev.voltageThreshold.max,
-          dev.voltageThreshold.step
-        )
+        voltageThreshold: fitThreshold(get().voltageThreshold, dev.voltageThreshold)
       }
     : {}
   set({

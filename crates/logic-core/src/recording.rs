@@ -35,6 +35,8 @@ struct Gate {
     open: bool,
     /// Streaming devices that have not delivered samples yet.
     waiting: Vec<bool>,
+    /// Devices with their own memory that are still being set up.
+    preparing: Vec<bool>,
     silent: Vec<bool>,
     first: Option<Instant>,
     /// Devices whose trigger conditions may still be met.
@@ -70,8 +72,8 @@ impl Control {
 /// Shows a capture in place of the one before.
 pub(crate) type Publish = Box<dyn Fn(Arc<Capture>) + Send>;
 
-/// Devices recording together. Nothing is kept until every streaming device delivers samples,
-/// so that one uploading its firmware doesn't leave the others with a long head start.
+/// Devices recording together. Nothing is kept until every streaming device delivers samples
+/// and those with their own memory are set up, so that one uploading its firmware doesn't leave the others with a long head start.
 pub(crate) struct Group {
     epoch: Instant,
     gate: Mutex<Gate>,
@@ -91,6 +93,7 @@ impl Group {
             gate: Mutex::new(Gate {
                 open: !streaming.contains(&true),
                 silent: vec![false; streaming.len()],
+                preparing: vec![false; streaming.len()],
                 uncovered: streaming.clone(),
                 covered_from: f64::NEG_INFINITY,
                 waiting: streaming,
@@ -103,6 +106,19 @@ impl Group {
             out_of_memory: AtomicBool::new(false),
             tell_lost: AtomicBool::new(false),
         }
+    }
+
+    /// Device `i` has to be made ready before the others start.
+    pub fn prepares(&self, i: usize) {
+        let mut gate = self.gate.lock();
+        gate.preparing[i] = true;
+        gate.open = false;
+    }
+
+    fn ready(&self, i: usize) {
+        let mut gate = self.gate.lock();
+        gate.preparing[i] = false;
+        self.open_when_complete(&mut gate);
     }
 
     fn shot(&self) -> Shot {
@@ -154,7 +170,7 @@ impl Group {
     }
 
     fn open_when_complete(&self, gate: &mut Gate) {
-        if !gate.waiting.contains(&true) {
+        if !gate.waiting.contains(&true) && !gate.preparing.contains(&true) {
             gate.open = true;
             self.opened.notify_all();
         }
@@ -190,6 +206,7 @@ impl Group {
     fn leave(&self, i: usize) {
         let mut gate = self.gate.lock();
         gate.waiting[i] = false;
+        gate.preparing[i] = false;
         self.open_when_complete(&mut gate);
         gate.uncovered[i] = false;
         gate.hunting[i] = false;
@@ -441,8 +458,10 @@ impl Recording {
         let lost = |m: &Member| m.group.shot() == Shot::Lost && m.group.tell_lost.load(Ordering::Relaxed);
         let mut st = self.status.lock();
         st.armed_at = None;
+        let of = if self.settings.name.is_empty() { String::new() } else { format!("{}: ", self.settings.name) };
+        st.notice = self.driver.notice().map(|n| of + &n);
         if out_of_memory {
-            st.notice = Some(OUT_OF_MEMORY.into());
+            st.notice = Some(st.notice.take().map_or(OUT_OF_MEMORY.into(), |n| format!("{OUT_OF_MEMORY} {n}")));
         } else if self.hunts() && self.member.as_ref().is_some_and(lost) {
             st.notice = Some(NO_TRIGGER_LEFT.into());
         }
@@ -464,7 +483,11 @@ impl Recording {
         let hunts = self.hunts();
         let Recording { driver, capture, channels, settings, pretrigger, status, control, member, publish, .. } = self;
         let member = member.as_ref();
+        let progress = |m: &str| status.lock().message = m.to_string();
         if let Some(m) = member {
+            driver.make_ready(&BlockRequest { settings, pretrigger: *pretrigger }, &control.stop, &progress)?;
+            progress("");
+            m.group.ready(m.index);
             m.group.wait_open(&control.stop);
             if hunts {
                 m.group.wait_covered(&control.stop);
@@ -475,7 +498,6 @@ impl Recording {
                 }
             }
         }
-        let progress = |m: &str| status.lock().message = m.to_string();
         loop {
             // Cleared before looking, so that whatever happens from here on ends the block below.
             control.interrupt.store(false, Ordering::SeqCst);
@@ -714,6 +736,77 @@ mod tests {
         assert_eq!((&*seen.lock(), empty.len()), (&vec![(1, 100), (2, 100)], 0));
         let st = status.lock();
         assert_eq!((st.state.clone(), st.message.as_str(), st.frames), (AcqState::Error, "unplugged", 2));
+    }
+
+    /// Takes a while to set up, then records at once.
+    struct Slow(Duration);
+
+    impl Driver for Slow {
+        fn channels(&self) -> usize {
+            8
+        }
+        fn block_mode(&self) -> bool {
+            true
+        }
+        fn make_ready(&mut self, _: &BlockRequest, _: &AtomicBool, _: &dyn Fn(&str)) -> Result<(), String> {
+            std::thread::sleep(self.0);
+            if self.0.is_zero() { Err("no firmware".into()) } else { Ok(()) }
+        }
+        fn capture_block(
+            &mut self,
+            _: &BlockRequest,
+            _: &AtomicBool,
+            on: &dyn Fn(BlockState),
+            _: &dyn Fn(&str),
+        ) -> Result<Option<crate::devices::Block>, String> {
+            on(BlockState::Started);
+            Ok(Some(crate::devices::Block { digital: vec![1; 100], analog: vec![], trigger: None }))
+        }
+        fn acquire(&mut self, _: u64, _: &mut dyn FnMut(&[u8]) -> bool, _: &AtomicBool, _: &dyn Fn(&str)) -> Result<(), String> {
+            unreachable!()
+        }
+    }
+
+    #[test]
+    fn no_device_triggers_before_a_slow_one_is_ready() {
+        // The second one fails to get ready; the other still records.
+        for setup_ms in [600, 0] {
+            let controls: Vec<Arc<Control>> = vec![Arc::default(), Arc::default()];
+            let group = Arc::new(Group::new(vec![true, false], vec![true, false], controls.clone()));
+            group.prepares(1);
+            let ticker = Ticker { group: group.clone(), starts_after: 0.0, block: 1000, latency: Duration::ZERO, memory: None, ends_after: None, rate: RATE };
+            let make = |driver: Box<dyn Driver>, index: usize, channels: usize, trigger: Vec<TriggerTerm>| {
+                let (capture, status, began) = (Arc::new(Capture::new(RATE, channels)), Arc::<Mutex<Status>>::default(), Arc::default());
+                let run = Recording {
+                    driver,
+                    capture: capture.clone(),
+                    channels,
+                    settings: DeviceStart { samplerate: RATE, sample_limit: 20_000, trigger, ..Default::default() },
+                    analog_trigger: None,
+                    pretrigger: 0.0,
+                    pretrigger_time: 0.0,
+                    status: status.clone(),
+                    control: controls[index].clone(),
+                    member: Some(Member { group: group.clone(), index, began: Arc::clone(&began), streaming: index == 0, ppm: 0.0 }),
+                    publish: None,
+                };
+                (std::thread::spawn(move || run.run()), capture, status, began)
+            };
+            // Bit 14 of the time in microseconds changes every 16 ms.
+            let a = make(Box::new(ticker), 0, 64, vec![TriggerTerm { channel: 14, condition: Condition::Rising }]);
+            let b = make(Box::new(Slow(Duration::from_millis(setup_ms))), 1, 8, vec![]);
+            a.0.join().unwrap();
+            b.0.join().unwrap();
+            assert_eq!((a.2.lock().state.clone(), a.1.len()), (AcqState::Done, 20_000));
+            if setup_ms == 0 {
+                let st = b.2.lock();
+                assert_eq!((&st.state, st.message.as_str()), (&AcqState::Error, "no firmware"));
+                continue;
+            }
+            let Shot::Fired(at) = group.shot() else { panic!("no trigger") };
+            let began: f64 = b.3.lock().unwrap();
+            assert!(at >= 0.6 && (began - at).abs() < 0.1, "trigger at {at}, slow device from {began}");
+        }
     }
 
     /// Most a loaded computer may delay blocks, in microseconds.

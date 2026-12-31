@@ -8,7 +8,8 @@ const PRESET_LABELS: Record<string, string> = {
   '2.5': '2.5 V (5V)'
 }
 
-function thresholdOptions({ min, max, step }: VoltageThresholdSpec): string[] {
+function thresholdOptions({ min, max, step, choices }: VoltageThresholdSpec): string[] {
+  if (choices?.length) return choices.map((v) => v.toFixed(1))
   const s = step > 0 ? step : 0.1
   const count = Math.round((max - min) / s)
   return Array.from({ length: count + 1 }, (_, i) => (Math.round((min + i * s) * 10) / 10).toFixed(1))

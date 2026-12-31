@@ -1055,6 +1055,13 @@ fn capture_from_an_oscilloscope() {
     assert_eq!((snap.len, snap.meta.trigger), (5_000, Some(500)));
     let at = snap.analog.value_at(1, 500).unwrap();
     assert!((0.5..0.55).contains(&at), "{at}");
+    let r = run(&["--input", "A1:1V"]);
+    assert!(!stderr_str(&r).contains("note:"), "{}", stderr_str(&r));
+    let r = run(&["--input", "A1:200mV"]);
+    assert!(stderr_str(&r).contains("note: A1 goes beyond its range"), "{}", stderr_str(&r));
+    let set = dir.join("two.ewset");
+    let r = run_cli(&["capture", "--device", "demo", "--device", "demo-scope", "--duration", "1ms", "--input", "2/A1:200mV", "-o", set.to_str().unwrap()]);
+    assert!(stderr_str(&r).contains("note: Demo scope: A1 goes beyond"), "{}", stderr_str(&r));
     for (more, why) in [
         (&["--input", "A0:3V"][..], "no range of 3000 mV"),
         (&["--input", "A7:1V"], "no such input"),

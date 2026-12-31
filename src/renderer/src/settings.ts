@@ -3,7 +3,7 @@ import { fitAnalog, parseAnalog, parseOff } from './analog'
 import { DEVICE_CHANNELS, hasChannel, MAX_DEVICES, uniqueDeviceName, type Drift, type MoreDevice } from './devices'
 import { clampRowHeight, isHeightKey } from './layout'
 import { SCOPE_DURATIONS, makeChannels, type DecoderPlacement, type State } from './store'
-import { isStackedConfig, type AnalogSettings, type Channel, type DecoderConfig, type DeviceInfo, type PairedSerialDevice, type TriggerCondition } from './types'
+import { isStackedConfig, type AnalogSettings, type Channel, type DecoderConfig, type DeviceInfo, type PairedSerialDevice, type TriggerCondition, VoltageThresholdSpec } from './types'
 
 /** The capture settings kept across launches (spec: app-shell, Remembered capture settings). */
 export interface SavedChannel {
@@ -89,7 +89,9 @@ const SAVED_TRACK_RE = /^(?:c:\d+|d:\d+:\d+)$/
 
 const roundTenth = (v: number) => Math.round(v * 10) / 10
 
-export function clampThreshold(v: number, min: number, max: number, step = 0.1): number {
+/** The threshold closest to `v` that the device has. */
+export function fitThreshold(v: number, { min, max, step, choices }: VoltageThresholdSpec): number {
+  if (choices?.length) return choices.reduce((a, b) => (Math.abs(b - v) < Math.abs(a - v) ? b : a))
   const clamped = Math.min(max, Math.max(min, v))
   const inv = step > 0 ? Math.round(1 / step) : 10
   return Math.round(clamped * inv) / inv
@@ -484,7 +486,7 @@ export function fitMoreDevice(m: MoreDevice, dev: DeviceInfo): MoreDevice {
     label: dev.name,
     channels: dev.channels,
     samplerate: dev.samplerates.includes(m.samplerate) ? m.samplerate : dev.defaultSamplerate,
-    voltageThreshold: t ? clampThreshold(m.voltageThreshold, t.min, t.max, t.step) : m.voltageThreshold,
+    voltageThreshold: t ? fitThreshold(m.voltageThreshold, t) : m.voltageThreshold,
     ...(m.analog ? { analog: dev.analog ? fitAnalog(m.analog, dev.analog) : null } : {})
   }
 }
@@ -542,7 +544,7 @@ export function fitToDevice(saved: Saved, devices: DeviceInfo[]): Fitted | null 
   }
   const baseThreshold = saved.voltageThreshold ?? dev.voltageThreshold?.default ?? DEFAULT_VOLTAGE_THRESHOLD
   const fittedThreshold = dev.voltageThreshold
-    ? clampThreshold(baseThreshold, dev.voltageThreshold.min, dev.voltageThreshold.max, dev.voltageThreshold.step)
+    ? fitThreshold(baseThreshold, dev.voltageThreshold)
     : baseThreshold
   return {
     deviceId: dev.id,

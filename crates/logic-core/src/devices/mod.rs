@@ -14,6 +14,8 @@ pub mod sigrok;
 pub mod slogic;
 #[cfg(feature = "hardware")]
 pub mod sump;
+#[cfg(feature = "hardware")]
+mod usb_stream;
 
 use crate::engine::DeviceStart;
 use serde::{Deserialize, Serialize};
@@ -29,6 +31,9 @@ pub struct VoltageThresholdSpec {
     pub max: f64,
     pub step: f64,
     pub default: f64,
+    /// The only thresholds there are, ascending, when they aren't evenly spaced steps.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub choices: Option<&'static [f64]>,
 }
 
 /// Analog inputs of a streaming device. They can have a sample rate of their own.
@@ -240,6 +245,23 @@ impl DeviceInfo {
     }
 }
 
+static ON_SHUTDOWN: parking_lot::Mutex<Vec<fn()>> = parking_lot::Mutex::new(Vec::new());
+
+/// For a driver that keeps its device open between captures, to start the next one faster:
+/// `release` is called when the program ends.
+pub fn on_shutdown(release: fn()) {
+    let mut all = ON_SHUTDOWN.lock();
+    if !all.iter().any(|f| std::ptr::fn_addr_eq(*f, release)) {
+        all.push(release);
+    }
+}
+
+/// Releases the devices kept open.
+pub fn shutdown() {
+    let all = std::mem::take(&mut *ON_SHUTDOWN.lock());
+    all.into_iter().for_each(|release| release());
+}
+
 /// One recording into a device's own memory.
 pub struct BlockRequest<'a> {
     /// Rate, length (0 = all that fits), channels and trigger. They are those `prepare` was
@@ -288,6 +310,10 @@ pub trait Driver: Send {
     fn recorded(&self) -> Option<u64> {
         None
     }
+    /// Something the user should know about the capture just made.
+    fn notice(&self) -> Option<String> {
+        None
+    }
     /// Optional input voltage threshold in volts (no-op for fixed-threshold hardware).
     fn set_voltage_threshold(&mut self, _volts: f64) {}
     /// Optional sample count limit hint for single-shot buffered analyzers (0 = device max / until stopped).
@@ -303,6 +329,11 @@ pub trait Driver: Send {
     }
     /// Whether `capture_block` can do this, without touching the device.
     fn check_block(&self, _request: &BlockRequest) -> Result<(), String> {
+        Ok(())
+    }
+    /// Opens the device and sets it up as `capture_block` will need it, as far as that takes
+    /// time. When several devices record together, none starts before this is done.
+    fn make_ready(&mut self, _request: &BlockRequest, _stop: &AtomicBool, _progress: &dyn Fn(&str)) -> Result<(), String> {
         Ok(())
     }
     /// Records one block; `None` when `stop` was set meanwhile. Can be called again and again.

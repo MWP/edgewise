@@ -68,13 +68,17 @@ function firmwareDirs(): string[] {
 
 let win: BrowserWindow | null = null
 
+/** Devices whose firmware is copied from Saleae Logic 2, by the start of its file name. */
+const SALEAE_MODELS = [{ prefix: 'saleae-logic8', name: 'Logic 8' }]
+
 /**
  * Asks for a folder holding the missing firmware `file` and copies its `.fw` files
  * into the user firmware folder, so later launches find them too. Resolves false if
  * the user cancels.
  */
 async function chooseFirmware(file: string): Promise<boolean> {
-  if (file.startsWith('saleae-logic8')) return importSaleaeFirmware()
+  const model = SALEAE_MODELS.find((m) => file.startsWith(m.prefix))
+  if (model) return importSaleaeFirmware(file, model.name)
   let detail = 'Download sigrok-firmware-fx2lafw, then choose the folder that contains the .fw files.'
   for (;;) {
     const r = await dialog.showMessageBox(win!, {
@@ -102,17 +106,17 @@ async function chooseFirmware(file: string): Promise<boolean> {
 }
 
 /**
- * Asks before copying Saleae's Logic 8 firmware out of an installed Saleae Logic 2
+ * Asks before copying Saleae's firmware for a device out of an installed Saleae Logic 2
  * into the user firmware folder. Nothing is read from Logic 2 unless the user
  * agrees here. Resolves false if the user cancels or the import fails.
  */
-async function importSaleaeFirmware(): Promise<boolean> {
+async function importSaleaeFirmware(file: string, model: string): Promise<boolean> {
   if (!win) return false
   const r = await dialog.showMessageBox(win, {
     type: 'question',
-    message: 'Import Saleae Logic 8 firmware from Saleae Logic 2?',
+    message: `Import Saleae ${model} firmware from Saleae Logic 2?`,
     detail:
-      'The Logic 8 needs firmware that Edgewise does not include. Edgewise can copy it from ' +
+      `The ${model} needs firmware that Edgewise does not include. Edgewise can copy it from ` +
       'the copy of Saleae Logic 2 installed on this computer into its own firmware folder.\n\n' +
       'Those files belong to Saleae and are governed by the Saleae Software License Agreement. ' +
       'Review the license to confirm your use is permitted before continuing.\n\n' +
@@ -123,13 +127,13 @@ async function importSaleaeFirmware(): Promise<boolean> {
   })
   if (r.response === 2) {
     shell.openExternal('https://www.saleae.com/support/community-contact/license')
-    return importSaleaeFirmware()
+    return importSaleaeFirmware(file, model)
   }
   if (r.response !== 0) return false
   try {
     mkdirSync(userFirmwareDir, { recursive: true })
     engine.setFirmwareDirs(firmwareDirs())
-    engine.importSaleaeFirmware()
+    engine.importSaleaeFirmware(file)
     return true
   } catch (e) {
     const msg = String((e as Error).message ?? e)
@@ -142,7 +146,7 @@ async function importSaleaeFirmware(): Promise<boolean> {
       type: notFound ? 'warning' : 'error',
       message: notFound
         ? "Saleae Logic 2 wasn't found automatically"
-        : 'Could not import Saleae Logic 8 firmware',
+        : `Could not import Saleae ${model} firmware`,
       detail: notFound ? locateHint : `${msg}\n\n${locateHint}`,
       buttons: ['Locate Logic 2…', 'Cancel'],
       defaultId: 0,
@@ -159,10 +163,10 @@ async function importSaleaeFirmware(): Promise<boolean> {
     })
     if (pick.canceled || !pick.filePaths[0]) return false
     try {
-      engine.importSaleaeFirmware(pick.filePaths[0])
+      engine.importSaleaeFirmware(file, pick.filePaths[0])
       return true
     } catch (e2) {
-      dialog.showErrorBox('Could not import Saleae Logic 8 firmware', String((e2 as Error).message ?? e2))
+      dialog.showErrorBox(`Could not import Saleae ${model} firmware`, String((e2 as Error).message ?? e2))
       return false
     }
   }
@@ -426,6 +430,8 @@ app.whenReady().then(() => {
   createWindow()
   app.on('activate', () => BrowserWindow.getAllWindows().length === 0 && createWindow())
 })
+
+app.on('will-quit', () => engine.shutdown())
 
 app.on('before-quit', () => {
   sigrokHost.dispose()

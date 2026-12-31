@@ -134,11 +134,15 @@ A streaming capture SHALL be limited by the computer's memory, not by a smaller 
 - **THEN** the capture ends in state `done` with all its samples, and a notice says that memory was running out
 
 ### Requirement: Devices with their own memory and trigger
-A device that records into its own memory with its own trigger, like an oscilloscope, SHALL be asked for one block of samples at a time. It SHALL record the chosen duration, or as much as its memory holds, with the chosen share before the trigger. Settings it can't do SHALL be refused with a message before the previous capture is replaced. Durations SHALL be offered from 1 µs up to its memory. Stopping while it waits for its trigger SHALL end the capture without samples.
+A device that records into its own memory with its own trigger, like an oscilloscope, SHALL be asked for one block of samples at a time. It SHALL record the chosen duration, or as much as its memory holds, with the chosen share before the trigger. Settings it can't do SHALL be refused with a message before the previous capture is replaced. Durations SHALL be offered from 1 µs up to its memory. Stopping while it waits for its trigger SHALL end the capture without samples. When it records together with other devices, it SHALL be opened and set up first, and no device SHALL keep samples or trigger before that is done.
 
 #### Scenario: Trigger in the device's memory
 - **WHEN** the demo oscilloscope records 1 ms at 5 MS/s with a pre-trigger share of 10 % and a trigger on an analog level
 - **THEN** the capture has 5,000 samples and its trigger at sample 500
+
+#### Scenario: Slow to set up
+- **WHEN** a device that takes 3 s to set up records together with one whose trigger condition is met all the time
+- **THEN** the trigger counts after those 3 s, and both recordings hold it
 
 #### Scenario: Longer than the memory
 - **WHEN** more samples are requested from the engine than the memory holds

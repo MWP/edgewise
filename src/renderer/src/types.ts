@@ -3,6 +3,8 @@ export interface VoltageThresholdSpec {
   max: number
   step: number
   default: number
+  /** The only thresholds there are, when they aren't evenly spaced steps. */
+  choices?: number[]
 }
 
 export interface SerialPortEntry {

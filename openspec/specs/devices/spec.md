@@ -48,11 +48,11 @@ For a device with adjustable analog inputs, the menu for analog inputs SHALL off
 - **THEN** its range reads 5 V per division
 
 ### Requirement: Demo oscilloscope
-The system SHALL provide a demo oscilloscope with the demo device's eight digital channels and two analog signals, a memory of 500,000 samples, its own trigger, and sample rates from 1 to 200 MS/s, the fastest with one analog input only. It SHALL measure in 8-bit steps, 25 to a division, and cut off what lies outside that range.
+The system SHALL provide a demo oscilloscope with the demo device's eight digital channels and two analog signals, a memory of 500,000 samples, its own trigger, and sample rates from 1 to 200 MS/s, the fastest with one analog input only. It SHALL measure in 8-bit steps, 25 to a division, and cut off what lies outside that range. It SHALL offer the logic thresholds 0.6, 1.5 and 2.5 V only; its logic signals are the same at each of them.
 
 #### Scenario: Range too small
 - **WHEN** the sine between 0.15 and 3.15 V is captured at 200 mV per division with a ×1 probe
-- **THEN** it is cut off at about 1 V
+- **THEN** it is cut off at about 1 V, and a notice after the capture names the input and suggests more volts per division
 
 ### Requirement: Choice of digital channels
 For a device that can record any set of its digital channels but not always all of them, the same menu SHALL switch each channel on or off and show how many fit next to the chosen analog inputs at the chosen rates. With more switched on, or no channel at all, Start SHALL be disabled and give the reason; the system SHALL NOT switch channels off by itself. At the limit, the remaining channels SHALL NOT be selectable. The choice SHALL be kept per device and across launches. Switching off a channel that has a trigger SHALL remove the trigger and tell the user. Without digital channels, the analog rate SHALL time the capture and the digital sample rate SHALL be disabled.
@@ -170,11 +170,25 @@ Edgewise SHALL natively detect connected Sipeed SLogic Combo 8 (`359f:3000` and 
 - **THEN** USB 3.0 advertises rates up to 800 MHz (default 100 MHz), while USB 2.0 caps rates to the 320 Mbit/s link budget (up to 80 MHz, default 20 MHz)
 
 ### Requirement: Programmable logic voltage threshold
-When a connected device advertises a programmable input voltage threshold range (such as SLogic16U3's 0.0–6.0 V in 0.1 V steps), the TopBar SHALL display a Threshold selector, persist the selected voltage across launches, and pass it to the device driver when starting captures.
+When a connected device advertises a programmable input voltage threshold range (such as SLogic16U3's 0.0–6.0 V in 0.1 V steps), the TopBar SHALL display a Threshold selector, persist the selected voltage across launches, and pass it to the device driver when starting captures. For a device with only a few fixed thresholds, the selector SHALL list just those, and a saved voltage SHALL become the closest of them.
 
 #### Scenario: Threshold persisted across launches
 - **WHEN** a user selects 1.8 V on a SLogic16U3 and restarts Edgewise
 - **THEN** the Threshold selector restores 1.8 V and configures the SLogic16U3 threshold DAC accordingly on the next capture
+
+### Requirement: Notices from a device
+After a capture, the system SHALL show what the device's driver reports about it, such as a signal beyond the input range. With several devices the notice SHALL begin with the device's short name. The command line tool SHALL print it as a note without failing. A repeating run SHALL show it once, when the run ends.
+
+#### Scenario: Notice from one of two devices
+- **WHEN** a demo device and a demo oscilloscope record together and an input of the oscilloscope is cut off
+- **THEN** the notice begins with "Demo scope:"
+
+### Requirement: Devices kept open
+A driver MAY keep its device open between captures. The system SHALL end a running capture and release such devices when the app quits.
+
+#### Scenario: Quit during a capture
+- **WHEN** the user quits while a device that stays open is recording
+- **THEN** the capture ends and the device is released, so that another program can use it
 
 ### Requirement: Sigrok scan
 The system SHALL scan through `sigrok-cli` only for the sigrok drivers on an allow-list of logic-analyzer drivers that the found `sigrok-cli` also reports. The allow-list SHALL contain `fx2lafw`, so an FX2 board is offered both through its native driver and through `sigrok-cli`, and the user can choose either. The allow-list SHALL NOT contain sigrok's `demo` driver. A comma-separated list of driver names in the `EDGEWISE_SIGROK_DRIVERS` environment variable SHALL be added to the allow-list. The scan SHALL run at launch and when the user asks for a rescan, and never as part of the regular device refresh. Its result SHALL be kept and reused by every device listing until the next scan. A driver whose scan takes longer than 10 seconds SHALL be treated as having found nothing, and the rest of the scan SHALL still complete.

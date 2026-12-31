@@ -4,7 +4,7 @@ import type { DeviceInfo } from './types'
 vi.mock('./api', () => ({ bridge: {}, engine: {} }))
 
 import { DECODER_DEFAULTS } from './actions'
-import { fitToDevice, parseSaved, toSaved, type Saved } from './settings'
+import { fitThreshold, fitToDevice, parseSaved, toSaved, type Saved } from './settings'
 import { makeChannels } from './store'
 
 function device(id: string, overrides: Partial<DeviceInfo> = {}): DeviceInfo {
@@ -198,6 +198,12 @@ describe('fitToDevice', () => {
 
   it('returns null with no devices listed', () => {
     expect(fitToDevice(customised(), [])).toBeNull()
+  })
+
+  it('picks the closest of the thresholds a device has', () => {
+    const spec = { min: 0.6, max: 2.5, step: 0.1, default: 1.5, choices: [0.6, 1.5, 2.5] }
+    expect([0, 1, 1.1, 1.8, 5].map((v) => fitThreshold(v, spec))).toEqual([0.6, 0.6, 1.5, 1.5, 2.5])
+    expect(fitThreshold(1.8, { ...spec, choices: undefined })).toBe(1.8)
   })
 
   it('persists and clamps SLogic16U3 voltageThreshold across launches and port changes', () => {

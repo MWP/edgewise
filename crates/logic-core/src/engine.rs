@@ -472,11 +472,11 @@ impl Engine {
         *self.fw_dirs.lock() = dirs;
     }
 
-    /// Copies Saleae Logic 8 firmware out of an installed Saleae Logic 2 into the
-    /// first firmware folder. Call only after the user has agreed to the copy.
+    /// Copies the missing firmware `file` and what belongs to it out of an installed Saleae
+    /// Logic 2 into the first firmware folder. Call only after the user has agreed to the copy.
     #[cfg(feature = "hardware")]
-    pub fn import_saleae_firmware(&self, source_path: Option<PathBuf>) -> Result<usize, String> {
-        devices::saleae::import_from_logic2_path(&self.fw_dirs.lock(), source_path.as_deref())
+    pub fn import_saleae_firmware(&self, source_path: Option<PathBuf>, file: &str) -> Result<usize, String> {
+        devices::saleae::import_file_from_logic2(&self.fw_dirs.lock(), source_path.as_deref(), file)
     }
 
     /// Path to use for `sigrok-cli` instead of searching for it.
@@ -769,6 +769,7 @@ impl Engine {
             devs.iter().zip(&drivers).map(|(d, (_, _, a))| !d.trigger.is_empty() || d.pulse_trigger.is_some() || a.is_some()).collect(),
             controls.clone(),
         ));
+        drivers.iter().enumerate().filter(|(_, d)| d.0.block_mode()).for_each(|(i, _)| group.prepares(i));
         let mut parts = Vec::new();
         let mut runs = Vec::new();
         for (index, ((d, (driver, streaming, analog_trigger)), control)) in devs.into_iter().zip(drivers).zip(controls).enumerate() {
@@ -835,6 +836,12 @@ impl Engine {
     }
 
     /// Swap in an empty capture and go back to `idle`. Ignored while a capture is in progress.
+    /// Ends the capture and closes devices that stay open between captures.
+    pub fn shutdown(&self) {
+        self.stop();
+        devices::shutdown();
+    }
+
     pub fn clear(&self) {
         if self.recording() {
             return;
@@ -3010,6 +3017,39 @@ $enddefinitions $end\n\
 
     fn alone(d: DeviceStart, repeat: bool) -> StartOptions {
         StartOptions { device_id: d.device_id, samplerate: d.samplerate, sample_limit: d.sample_limit, analog: d.analog, repeat, ..demo_opts(0) }
+    }
+
+    #[test]
+    fn devices_kept_open_are_released_once() {
+        static RELEASED: AtomicU64 = AtomicU64::new(0);
+        fn release() {
+            RELEASED.fetch_add(1, Ordering::Relaxed);
+        }
+        devices::on_shutdown(release);
+        devices::on_shutdown(release);
+        let e = Engine::new();
+        e.start(demo_opts(0)).unwrap();
+        e.shutdown();
+        assert_eq!((e.status().state, RELEASED.load(Ordering::Relaxed)), (AcqState::Done, 1));
+        e.shutdown();
+        assert_eq!(RELEASED.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn a_driver_can_tell_something_about_the_capture() {
+        let e = Engine::new();
+        let narrow = |name: &str| {
+            let mut d = scope_start(name, 0.01, None);
+            let c = devices::ScopeChannel { range_mv: 200, coupling: Default::default(), probe: 1.0 };
+            d.analog.as_mut().unwrap().scope = vec![c; 2];
+            d
+        };
+        e.start(alone(narrow(""), false)).unwrap();
+        assert!(wait_done(&e, Duration::from_secs(5)).notice.unwrap().starts_with("A0 and A1 go beyond their range"));
+        e.start(together(vec![device(devices::demo::ID, "Demo", 4_000_000, 0.02), narrow("Scope")])).unwrap();
+        assert!(wait_done(&e, Duration::from_secs(5)).notice.unwrap().starts_with("Scope: A0 and A1"));
+        e.start(alone(scope_start("", 0.01, None), false)).unwrap();
+        assert_eq!(wait_done(&e, Duration::from_secs(5)).notice, None);
     }
 
     #[test]

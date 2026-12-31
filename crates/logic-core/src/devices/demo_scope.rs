@@ -2,7 +2,7 @@
 //! looking at the signals of the demo device.
 
 use super::demo::{analog_pattern, pattern, LOOP_SECS};
-use super::{AnalogSettings, AnalogSpec, Block, BlockRequest, BlockState, Coupling, DeviceInfo, Driver, ScopeChannel, ScopeSpec};
+use super::{VoltageThresholdSpec, AnalogSettings, AnalogSpec, Block, BlockRequest, BlockState, Coupling, DeviceInfo, Driver, ScopeChannel, ScopeSpec};
 use crate::engine::DeviceStart;
 use std::sync::atomic::AtomicBool;
 
@@ -26,6 +26,7 @@ pub fn info() -> DeviceInfo {
         max_samples: Some(MEMORY),
         analog: Some(analog_spec()),
         digital_limits: None,
+        voltage_threshold: Some(VoltageThresholdSpec { min: 0.6, max: 2.5, step: 0.1, default: 1.5, choices: Some(&[0.6, 1.5, 2.5]) }),
         ..super::demo::info()
     }
 }
@@ -74,6 +75,8 @@ impl Signals {
 
 pub struct DemoScope {
     analog: AnalogSettings,
+    /// Inputs whose signal went beyond the range in the last capture.
+    clipped: Vec<u8>,
     #[cfg(not(target_arch = "wasm32"))]
     signals: Option<Signals>,
     #[cfg(not(target_arch = "wasm32"))]
@@ -84,6 +87,7 @@ impl Default for DemoScope {
     fn default() -> Self {
         DemoScope {
             analog: analog_spec().choose(None).unwrap_or_default(),
+            clipped: Vec::new(),
             #[cfg(not(target_arch = "wasm32"))]
             signals: None,
             #[cfg(not(target_arch = "wasm32"))]
@@ -110,6 +114,15 @@ impl Driver for DemoScope {
     fn analog_channels(&self) -> Vec<String> {
         let names = analog_spec().channels;
         self.analog.channels.iter().map(|&c| names[c as usize].clone()).collect()
+    }
+
+    fn notice(&self) -> Option<String> {
+        let names: Vec<String> = self.clipped.iter().map(|c| format!("A{c}")).collect();
+        match &names[..] {
+            [] => None,
+            [one] => Some(format!("{one} goes beyond its range. Choose more volts per division.")),
+            _ => Some(format!("{} go beyond their range. Choose more volts per division.", names.join(" and "))),
+        }
     }
 
     fn block_mode(&self) -> bool {
@@ -236,9 +249,15 @@ impl Driver for DemoScope {
             return Ok(None);
         }
         let s = memory.snapshot();
+        let analog: Vec<Vec<f32>> = (0..self.analog.channels.len()).map(|ch| s.analog.samples(ch, 0, s.len)).collect();
+        self.clipped = self.analog.channels.iter().zip(&analog).filter(|(&i, v)| {
+            let c = &self.analog.scope[i as usize];
+            let most = (127.0 * c.range_mv as f64 * c.probe / 1000.0 / CODES_PER_DIV) as f32;
+            v.iter().any(|v| v.abs() >= most)
+        }).map(|(&i, _)| i).collect();
         Ok(Some(Block {
             digital: (0..s.len).map(|i| s.get(i) as u8).collect(),
-            analog: (0..self.analog.channels.len()).map(|ch| s.analog.samples(ch, 0, s.len)).collect(),
+            analog,
             trigger: feeder.trigger_at(),
         }))
     }
