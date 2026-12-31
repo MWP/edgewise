@@ -3,7 +3,7 @@
 //! work runs on background threads.
 
 use crate::analog::AnalogChannelMeta;
-use crate::analyze::{self, Anomaly, AutoDetectResult, ChannelStats};
+use crate::analyze::{self, AnalogStats, Anomaly, AutoDetectResult, ChannelStats};
 use crate::bursts::{self, SegmentDetail, SegmentPage};
 use crate::capture::{channel_mask, unitsize_for_channels, Capture, Snapshot, MAX_CHANNELS};
 use crate::contracts::{self, TimingContractResult, TimingContractRule};
@@ -745,6 +745,10 @@ impl Engine {
 
     pub fn channel_stats(&self, start: u64, end: u64) -> Vec<ChannelStats> {
         analyze::channel_stats(&self.snapshot(), start, end)
+    }
+
+    pub fn analog_stats(&self, start: u64, end: u64) -> Vec<AnalogStats> {
+        analyze::analog_stats(&self.snapshot(), start, end)
     }
 
     pub fn auto_detect(&self) -> AutoDetectResult {

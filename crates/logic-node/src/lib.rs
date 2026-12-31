@@ -1,6 +1,6 @@
 //! Thin N-API wrapper over `logic_core::engine::Engine`.
 
-use logic_core::analyze::AutoDetectResult;
+use logic_core::analyze::{AnalogStats, AutoDetectResult};
 use logic_core::contracts::{TimingContractResult, TimingContractRule};
 use logic_core::decoders::{Annotation, DecoderConfig, ProtocolFrame};
 use logic_core::diff::{CaptureDiffReport, DiffAnchor, ReferenceSummary};
@@ -211,6 +211,24 @@ impl<'task> ScopedTask<'task> for ConnectSerialTask {
         self.engine
             .connect_serial_device(&self.port_name, self.baud_rate)
             .map_err(err)
+    }
+
+    fn resolve(&mut self, env: &'task Env, output: Self::Output) -> Result<Self::JsValue> {
+        env.to_js_value(&output)
+    }
+}
+
+pub struct AnalogStatsTask {
+    engine: Arc<engine::Engine>,
+    range: (u64, u64),
+}
+
+impl<'task> ScopedTask<'task> for AnalogStatsTask {
+    type Output = Vec<AnalogStats>;
+    type JsValue = napi::Unknown<'task>;
+
+    fn compute(&mut self) -> Result<Self::Output> {
+        Ok(self.engine.analog_stats(self.range.0, self.range.1))
     }
 
     fn resolve(&mut self, env: &'task Env, output: Self::Output) -> Result<Self::JsValue> {
@@ -462,6 +480,12 @@ impl Engine {
     #[napi]
     pub fn channel_stats(&self, start: f64, end: f64) -> Result<Value> {
         to_json(self.inner.channel_stats(start.max(0.0) as u64, end.max(0.0) as u64))
+    }
+
+    /// Voltage, frequency and duty measurements per analog channel inside [start, end), off the main thread.
+    #[napi(ts_return_type = "Promise<unknown>")]
+    pub fn analog_stats(&self, start: f64, end: f64) -> AsyncTask<AnalogStatsTask> {
+        AsyncTask::new(AnalogStatsTask { engine: self.inner.clone(), range: (start.max(0.0) as u64, end.max(0.0) as u64) })
     }
 
     /// Automatic protocol & signal detection, off the main thread.

@@ -5,6 +5,7 @@ import type {
   BusFormat,
   BusSpan,
   CaptureDiffReport,
+  AnalogStats,
   ChannelStats,
   DecoderConfig,
   DeviceInfo,
@@ -160,6 +161,7 @@ export const engine = {
     call('findEdge', channel, from, forward),
   burstAt: (channel: number, sample: number, maxGap: number, tolerance: number): Promise<{ start: number; end: number } | null> =>
     call('burstAt', channel, sample, maxGap, tolerance),
+  analogStats: (start: number, end: number): Promise<AnalogStats[]> => call('analogStats', start, end),
   channelStats: (start: number, end: number): Promise<ChannelStats[]> => call('channelStats', start, end),
   autoDetect: (): Promise<AutoDetectResult> => call('autoDetect'),
   autoDetectWithNames: (channelNames: string[]): Promise<AutoDetectResult> =>

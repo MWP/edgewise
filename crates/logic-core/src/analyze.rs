@@ -2,6 +2,7 @@
 //! baud detection, non-destructive glitch filtering, anomaly hunting, and
 //! structured diagnostic report generation.
 
+use crate::analog::AnalogSnapshot;
 use crate::capture::{channel_mask, Capture, Snapshot};
 use crate::decoders::{
     self, can, class, dcf77, i2c, i2s, jtag, onewire, spi, uart, usb_packet, usb_signalling, ws2812, Adns5020Config,
@@ -88,6 +89,75 @@ pub struct Anomaly {
     pub start: u64,
     pub end: u64,
     pub message: String,
+}
+
+/// Measurements of one analog channel. `None` where there is nothing to measure.
+#[derive(Clone, Debug, Default, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct AnalogStats {
+    pub channel: usize,
+    pub min: Option<f64>,
+    pub max: Option<f64>,
+    pub mean: Option<f64>,
+    pub rms: Option<f64>,
+    /// RMS of the signal without its mean.
+    pub ac_rms: Option<f64>,
+    /// These three only for a signal that repeats regularly.
+    pub freq_hz: Option<f64>,
+    pub period_s: Option<f64>,
+    pub duty_pct: Option<f64>,
+}
+
+/// Measure every analog channel inside sample range `[start, end)`.
+pub fn analog_stats(snap: &Snapshot, start: u64, end: u64) -> Vec<AnalogStats> {
+    (0..snap.analog.channel_count())
+        .map(|channel| {
+            let mut st = AnalogStats { channel, ..Default::default() };
+            let Some((min, max)) = snap.analog.range(channel, start, end) else { return st };
+            let sums = snap.analog.sums(channel, start, end);
+            let n = sums.count as f64;
+            let mean = sums.sum / n;
+            st.min = Some(min as f64);
+            st.max = Some(max as f64);
+            st.mean = Some(mean);
+            st.rms = Some((sums.squares / n).sqrt());
+            st.ac_rms = Some((sums.squares / n - mean * mean).max(0.0).sqrt());
+            if let Some((period, duty)) = analog_cycles(&snap.analog, channel, start, end, min, max) {
+                let period = period / snap.meta.samplerate.max(1) as f64;
+                st.freq_hz = Some(1.0 / period);
+                st.period_s = Some(period);
+                st.duty_pct = Some(duty * 100.0);
+            }
+            st
+        })
+        .collect()
+}
+
+/// Mean cycle in samples and share of it spent high, if the signal repeats regularly.
+/// High starts above 60 % of the range and ends below 40 %, so noise on an edge isn't counted.
+fn analog_cycles(analog: &AnalogSnapshot, ch: usize, start: u64, end: u64, min: f32, max: f32) -> Option<(f64, f64)> {
+    let (low, high) = (min + (max - min) * 0.4, min + (max - min) * 0.6);
+    if low >= high {
+        return None;
+    }
+    let find = |from, level, above| analog.find_level(ch, from, end, level, above);
+    let first = find(find(start, low, false)?, high, true)?;
+    let (mut rise, mut cycles, mut high_time, mut squares) = (first, 0u64, 0u64, 0f64);
+    while cycles < MAX_STATS_EDGES as u64 / 2 {
+        let Some(fall) = find(rise, low, false) else { break };
+        let Some(next) = find(fall, high, true) else { break };
+        cycles += 1;
+        high_time += fall - rise;
+        squares += ((next - rise) as f64).powi(2);
+        rise = next;
+    }
+    if cycles < 2 {
+        return None;
+    }
+    let total = (rise - first) as f64;
+    let mean = total / cycles as f64;
+    let deviation = (squares / cycles as f64 - mean * mean).max(0.0).sqrt();
+    (deviation < mean / 4.0).then(|| (mean, high_time as f64 / total))
 }
 
 /// Compute per-channel timing & edge statistics inside sample range `[start, end)`.
@@ -3946,6 +4016,55 @@ mod tests {
         cap.append_analog(0, &[1.5, 2.5]);
         let s = glitch_filter(&cap.snapshot(), 4).snapshot();
         assert_eq!((s.get(2), s.analog.value_at(0, 1)), (0, Some(2.5)));
+    }
+
+    #[test]
+    fn analog_stats_match_a_plain_calculation() {
+        const RATE: f64 = 1_000_000.0;
+        let n = 200_000usize; // several chunks and a partial one
+        let mut seed = 1u32;
+        let mut noise = move || {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (seed >> 16) as f32 / 65_536.0 - 0.5
+        };
+        let sine: Vec<f32> = (0..n).map(|i| (1.65 + 1.5 * (i as f64 / RATE * 500.0 * std::f64::consts::TAU).sin()) as f32).collect();
+        let mut pulses: Vec<f32> = (0..n).map(|i| if i % 1000 < 300 { 3.0 } else { 0.0 } + 0.3 * noise()).collect();
+        pulses[70_000..70_010].fill(f32::NAN);
+        let steady = vec![2.5; n];
+        let noisy: Vec<f32> = (0..n).map(|_| 1.0 + 0.01 * noise()).collect();
+        let waves = [sine, pulses, steady, noisy, vec![]];
+
+        let cap = Capture::new(RATE as u64, 8);
+        cap.append(&vec![0; n]);
+        cap.set_analog_channels((0..waves.len()).map(|i| format!("A{i}")).collect(), "V");
+        for (ch, w) in waves.iter().enumerate() {
+            w.chunks(7_777).for_each(|c| cap.append_analog(ch, c));
+        }
+        let snap = cap.snapshot();
+        for (a, b) in [(0, n), (0, 65_536), (12_345, 187_654), (65_000, 66_000)] {
+            let got = analog_stats(&snap, a as u64, b as u64);
+            assert_eq!(got, analog_stats(&snap, a as u64, b as u64), "the same with the kept sums");
+            for (st, w) in got.iter().zip(&waves[..4]) {
+                let v: Vec<f64> = w[a..b].iter().filter(|v| v.is_finite()).map(|&v| v as f64).collect();
+                let avg = |f: &dyn Fn(f64) -> f64| v.iter().map(|&x| f(x)).sum::<f64>() / v.len() as f64;
+                let mean = avg(&|x| x);
+                let want = [v.iter().copied().fold(f64::INFINITY, f64::min), v.iter().copied().fold(f64::NEG_INFINITY, f64::max), mean, avg(&|x| x * x).sqrt(), avg(&|x| (x - mean).powi(2)).sqrt()];
+                for (g, w) in [st.min, st.max, st.mean, st.rms, st.ac_rms].into_iter().zip(want) {
+                    assert!((g.unwrap() - w).abs() < 1e-6, "channel {} in {a}..{b}: {g:?}, expected {w}", st.channel);
+                }
+            }
+        }
+        let st = analog_stats(&snap, 0, n as u64);
+        let near = |got: Option<f64>, want: f64, by: f64| assert!((got.unwrap() - want).abs() < by, "{got:?}, expected {want}");
+        near(st[0].freq_hz, 500.0, 0.1);
+        near(st[0].period_s, 0.002, 1e-6);
+        near(st[0].duty_pct, 50.0, 0.2);
+        near(st[1].freq_hz, 1000.0, 0.1);
+        near(st[1].duty_pct, 30.0, 0.2);
+        assert_eq!([st[2].freq_hz, st[3].freq_hz, st[3].duty_pct], [None; 3], "steady and noisy signals have no frequency");
+        assert_eq!(st[4], AnalogStats { channel: 4, ..Default::default() });
+        assert_eq!(analog_stats(&snap, 65_000, 66_000)[0].freq_hz, None, "half a cycle");
+        assert!(analog_stats(&snap, 5, 5).iter().all(|s| s.min.is_none()));
     }
 
     #[test]

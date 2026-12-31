@@ -209,6 +209,21 @@ export interface Measurement {
   highTime: number | null
 }
 
+/** Measurements of one analog channel; `null` where there is nothing to measure. */
+export interface AnalogStats {
+  channel: number
+  min: number | null
+  max: number | null
+  mean: number | null
+  rms: number | null
+  /** RMS of the signal without its mean. */
+  acRms: number | null
+  /** These three only for a signal that repeats regularly. */
+  freqHz: number | null
+  periodS: number | null
+  dutyPct: number | null
+}
+
 export interface ChannelStats {
   channel: number
   initialHigh: boolean

@@ -258,11 +258,19 @@ A table SHALL list one decoder row's annotations with index, time and value, sho
 
 
 ### Requirement: Per-channel range statistics, anomaly hunter and unified markers
-The Inspector SHALL unify Markers and Bookmarks into a single Markers tab alongside Stats, Issues, Diff, Contracts and Pipeline. The Stats tab SHALL display per-channel edge count, frequency, duty cycle and minimum pulse width over the active scoped marker pair when two or more markers are set, or the full capture otherwise. The Issues tab SHALL list detected protocol errors, warnings, runt pulses and clock period dropouts across the capture, and clicking an issue SHALL glide the view to its span. Holding Shift while placing or dragging any marker on the ruler SHALL snap to the nearest visible channel edge.
+The Inspector SHALL unify Markers and Bookmarks into a single Markers tab alongside Stats, Issues, Diff, Contracts and Pipeline. The Stats tab SHALL display per-channel edge count, frequency, duty cycle and minimum pulse width over the active scoped marker pair when two or more markers are set, or the full capture otherwise. For each analog channel it SHALL also display, over the same scope, the minimum, maximum, peak-to-peak, mean, RMS and AC RMS values, and the frequency, period and duty cycle, which SHALL be shown as "—" for a signal that does not repeat regularly. The Issues tab SHALL list detected protocol errors, warnings, runt pulses and clock period dropouts across the capture, and clicking an issue SHALL glide the view to its span. Holding Shift while placing or dragging any marker on the ruler SHALL snap to the nearest visible channel edge.
 
 #### Scenario: Range statistics between selected markers
 - **WHEN** the user places markers `A`, `B`, `C` around a capture, selects `B → C` as the scope pair, and opens the Stats tab
 - **THEN** the Stats tab reports scope `Markers B → C` and shows the edge count, frequency and duty cycle for every channel in that span
+
+#### Scenario: Measure an analog sine wave
+- **WHEN** the Stats tab is open for a capture of a 500 Hz sine wave between 0.15 V and 3.15 V
+- **THEN** it shows a mean of 1.65 V, a peak-to-peak value of 3.00 V, an AC RMS of 1.06 V, 500 Hz, 2 ms and 50%
+
+#### Scenario: Analog signal without a frequency
+- **WHEN** an analog channel holds a steady voltage with noise
+- **THEN** its voltages are shown and its frequency, period and duty cycle are "—"
 
 #### Scenario: Jump to a detected anomaly
 - **WHEN** a capture contains an I²C NACK or runt pulse and the user clicks it in the Issues tab

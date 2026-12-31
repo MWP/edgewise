@@ -235,6 +235,11 @@ impl WasmEngine {
         )
     }
 
+    #[wasm_bindgen(js_name = analogStats)]
+    pub fn analog_stats(&self, start: f64, end: f64) -> Result<String, JsValue> {
+        to_json_str(self.inner.analog_stats(start.max(0.0) as u64, end.max(0.0) as u64))
+    }
+
     #[wasm_bindgen(js_name = autoDetect)]
     pub fn auto_detect(&self) -> Result<String, JsValue> {
         to_json_str(self.inner.auto_detect())

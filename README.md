@@ -183,7 +183,7 @@ Trace end-to-end causality across an entire board in the **Pipeline** tab by cha
 ### Non-Destructive Glitch Filter, Anomaly Hunter & Command Palette (`⌘K`)
 
 - **Non-Destructive Glitch Filter & Pulse-Width Trigger**: Suppress narrow noise spikes (`< 2` to `< 20` samples) across every channel and decoder without modifying raw capture memory, or arm captures on pulses narrower than (`<`) or wider than (`>`) `100 ns` to `10 ms`.
-- **Anomaly Hunter & Scoped Range Stats**: Automatically indexes protocol errors, I²C NACKs, CAN CRC/stuff errors, runt glitches, and clock dropouts in the **Issues** tab; view per-channel edge counts, frequency, duty cycle, and pulse widths in **Stats** scoped to any marker pair.
+- **Anomaly Hunter & Scoped Range Stats**: Automatically indexes protocol errors, I²C NACKs, CAN CRC/stuff errors, runt glitches, and clock dropouts in the **Issues** tab; view per-channel edge counts, frequency, duty cycle, and pulse widths, and analog min, max, mean, RMS and frequency, in **Stats** scoped to any marker pair.
 - **Command Palette (`⌘K`) & AI Diagnostic Reports (`⌘⇧C`)**: Jump to any analyzer, filter, theme, or export from the keyboard, or copy a structured Markdown diagnostic digest straight into bug reports, PRs, or AI debugging sessions.
 
 ![Non-destructive digital glitch filter removing 100 ns runt spikes on TX and CLK, realigning UART decoding, and clearing 17 detected issues without altering raw capture data](docs/media/glitch-filter.gif)

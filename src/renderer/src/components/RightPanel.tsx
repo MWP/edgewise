@@ -61,7 +61,7 @@ import { DiffPanel } from './DiffPanel'
 import { PacketInspector } from './PacketInspector'
 import { PipelinePanel } from './PipelinePanel'
 import { CUSTOM_DECODER_TEMPLATES, type CustomDecoderTemplate } from '../customDecoderTemplates'
-import { fmtCount, fmtFreq, fmtTime } from '../format'
+import { fmtCount, fmtFreq, fmtTime, fmtVolt } from '../format'
 import { computeConsecutiveDeltas, computePairDelta, resolveMarkerRange, sortMarkersBySample } from '../markers'
 import { get, set, useStore, type InspectorTab } from '../store'
 import {
@@ -73,6 +73,7 @@ import {
   NATIVE_DECODERS_BY_KIND,
   NATIVE_LOGIC_DECODERS,
   type Anomaly,
+  type AnalogStats,
   type ChannelStats,
   type ClassFilter,
   type DecoderInst,
@@ -1068,6 +1069,7 @@ function Inspector() {
   const pipeline = useStore((s) => s.pipeline)
   const [anomalies, setAnomalies] = useState<Anomaly[]>([])
   const [stats, setStats] = useState<ChannelStats[]>([])
+  const [analogStats, setAnalogStats] = useState<AnalogStats[]>([])
 
   const activeRange = useMemo(() => resolveMarkerRange(markers, markerRange), [markers, markerRange])
 
@@ -1126,13 +1128,17 @@ function Inspector() {
   // Refresh range stats when viewing Stats tab or when markers/capture change.
   useEffect(() => {
     if (tab !== 'stats' || status.samples === 0) {
-      if (status.samples === 0) setStats([])
+      if (status.samples === 0) {
+        setStats([])
+        setAnalogStats([])
+      }
       return
     }
     const lo = activeRange ? Math.max(0, Math.floor(Math.min(activeRange[0].sample, activeRange[1].sample))) : 0
     const hi = activeRange ? Math.min(status.samples, Math.ceil(Math.max(activeRange[0].sample, activeRange[1].sample))) : status.samples
     let live = true
     engine.channelStats(lo, hi).then((list) => live && setStats(list))
+    engine.analogStats(lo, hi).then((list) => live && setAnalogStats(list))
     return () => {
       live = false
     }
@@ -1315,6 +1321,7 @@ function Inspector() {
       {tab === 'stats' && (
         <StatsView
           stats={stats}
+          analogStats={analogStats}
           channels={channels}
           scopeLabel={activeRange ? `Markers ${activeRange[0].badge} → ${activeRange[1].badge}` : 'Full capture'}
         />
@@ -1544,14 +1551,16 @@ function MarkersView() {
 
 function StatsView({
   stats,
+  analogStats,
   channels,
   scopeLabel
 }: {
   stats: ChannelStats[]
+  analogStats: AnalogStats[]
   channels: { index: number; name: string; color: string }[]
   scopeLabel: string
 }) {
-  if (!stats.length) return <div className="hint">Capture or open a trace to view per-channel edge, frequency, duty and pulse width statistics.</div>
+  if (!stats.length) return <div className="hint">Capture or open a trace to view per-channel edge, frequency, duty, pulse width and voltage statistics.</div>
   return (
     <div className="inspector-scroll">
       <div className="scope-bar">
@@ -1584,6 +1593,43 @@ function StatsView({
           </div>
         )
       })}
+      {analogStats.map((st) => (
+        <AnalogStatsBlock key={st.channel} st={st} />
+      ))}
+    </div>
+  )
+}
+
+function AnalogStatsBlock({ st }: { st: AnalogStats }) {
+  const ch = useStore((s) => s.analogChannels.find((a) => a.index === st.channel))
+  if (!ch) return null
+  const show = (v: number | null, fmt: (v: number) => string) => (v === null ? '—' : fmt(v))
+  const volts = (v: number | null) => show(v, (x) => fmtVolt(x, ch.unit))
+  const values: [label: string, value: string, hint: string][] = [
+    ['Min', volts(st.min), 'Lowest value'],
+    ['Max', volts(st.max), 'Highest value'],
+    ['Pk-Pk', volts(st.min !== null && st.max !== null ? st.max - st.min : null), 'Peak to peak: highest less lowest value'],
+    ['Mean', volts(st.mean), 'Average value'],
+    ['RMS', volts(st.rms), 'Root mean square, including the average'],
+    ['AC RMS', volts(st.acRms), 'Root mean square of the signal without its average'],
+    ['Freq', show(st.freqHz, fmtFreq), 'Only for a signal that repeats regularly'],
+    ['Period', show(st.periodS, fmtTime), 'Only for a signal that repeats regularly'],
+    ['Duty', show(st.dutyPct, (d) => `${d.toFixed(0)}%`), 'Share of each cycle above the middle of the range']
+  ]
+  return (
+    <div className="astats" data-analog-stats={st.channel}>
+      <div className="stats-ch">
+        <span className="dot" style={{ background: ch.color }} />
+        {ch.name}
+      </div>
+      <dl>
+        {values.map(([label, value, hint]) => (
+          <div key={label} title={hint}>
+            <dt>{label}</dt>
+            <dd className="mono">{value}</dd>
+          </div>
+        ))}
+      </dl>
     </div>
   )
 }
