@@ -25,7 +25,7 @@ export const devicePicker = (page) => {
     selectOption: async (v) => {
       await open()
       const label = typeof v === 'object' ? v.label : null
-      await (label ? field.locator('.device-row button', { hasText: label }).first() : field.locator(`.device-row button[value="${v}"]`)).click()
+      await (label ? field.locator('.device-row button').getByText(label, { exact: true }).first() : field.locator(`.device-row button[value="${v}"]`)).click()
     },
     /** Ticks or unticks a device by id. */
     tick: async (id) => {

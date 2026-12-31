@@ -74,6 +74,31 @@ const SALEAE_MODELS = [
   { prefix: 'saleae-logicpro16', name: 'Logic Pro 16' }
 ]
 
+const MSO9212_FPGA = 'mso9212.bit'
+
+/** The scope's FPGA image belongs to Link Instruments, so the user has to supply it. */
+async function importMso9212Firmware(): Promise<boolean> {
+  const r = await dialog.showMessageBox(win!, {
+    type: 'warning',
+    message: `${MSO9212_FPGA} is needed for the MSO-9212`,
+    detail:
+      `The scope can't start without this file from Link Instruments' own software. ` +
+      `Edgewise doesn't include it. Choose your copy, and Edgewise will keep it in its firmware folder.`,
+    buttons: ['Choose File…', 'Cancel'],
+    defaultId: 0,
+    cancelId: 1
+  })
+  if (r.response !== 0) return false
+  const pick = await dialog.showOpenDialog(win!, {
+    properties: ['openFile'],
+    filters: [{ name: 'MSO-9212 FPGA image', extensions: ['bit', 'bitstream'] }]
+  })
+  if (pick.canceled || !pick.filePaths[0]) return false
+  copyFileSync(pick.filePaths[0], join(userFirmwareDir, MSO9212_FPGA))
+  engine.setFirmwareDirs(firmwareDirs())
+  return true
+}
+
 /**
  * Asks for a folder holding the missing firmware `file` and copies its `.fw` files
  * into the user firmware folder, so later launches find them too. Resolves false if
@@ -82,6 +107,7 @@ const SALEAE_MODELS = [
 async function chooseFirmware(file: string): Promise<boolean> {
   const model = SALEAE_MODELS.find((m) => file.startsWith(m.prefix))
   if (model) return importSaleaeFirmware(file, model.name)
+  if (file === MSO9212_FPGA) return importMso9212Firmware()
   let detail = 'Download sigrok-firmware-fx2lafw, then choose the folder that contains the .fw files.'
   for (;;) {
     const r = await dialog.showMessageBox(win!, {

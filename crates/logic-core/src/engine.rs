@@ -2472,7 +2472,7 @@ esac"#,
         let ids: Vec<String> = list.iter().map(|d| d.id.clone()).collect();
         let n = ids.len();
         assert_eq!(ids[n - 4..], ["sigrok:ols:/dev/ttyACM0", devices::demo::ID, devices::demo::SECOND_ID, devices::demo_scope::ID]);
-        assert!(ids[..n - 4].iter().all(|i| i.starts_with("fx2:") || i.starts_with("saleae:")));
+        assert!(ids[..n - 4].iter().all(|i| ["fx2:", "saleae:", "mso9200:"].iter().any(|p| i.starts_with(p))));
         assert_eq!(list[n - 3].default_samplerate, 20_000_000);
 
         for _ in 0..3 {

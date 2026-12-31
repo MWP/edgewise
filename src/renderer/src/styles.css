@@ -324,20 +324,13 @@ select {
   min-width: 120px;
 }
 
-/* The capture settings give way before the Start button leaves the window. */
-/* An oscilloscope has the most settings: its note and the gaps give way first. */
-@media (max-width: 1600px) {
+/* The capture settings give way before the Start button leaves the window, the device's note first.
+   An oscilloscope with a trigger has the most of them. */
+@media (max-width: 1800px) {
   .capture-bar {
     gap: 8px;
   }
 
-  .capture-bar .device-note {
-    flex: 0 1000 auto;
-    min-width: 0;
-  }
-}
-
-@media (max-width: 1440px) {
   .capture-bar .controls {
     min-width: 0;
     flex-shrink: 1;
@@ -359,6 +352,25 @@ select {
   /* The device name is the longest and still recognisable when cut off. */
   .capture-bar .field-group:first-child {
     flex-shrink: 6;
+    min-width: 88px;
+  }
+
+  .capture-bar .controls > .field {
+    min-width: 56px;
+  }
+
+  .capture-bar .controls > .field > .chip {
+    display: block;
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .capture-bar .controls > .field > .chip > svg {
+    display: inline-block;
+    margin-right: 5px;
+    vertical-align: -2px;
   }
 
   .capture-bar .field-label {
@@ -369,6 +381,7 @@ select {
 
   .capture-bar .device-note {
     flex: 0 1000 auto;
+    min-width: 0;
   }
 }
 
@@ -5212,7 +5225,7 @@ input[type='checkbox'] {
   line-height: 11px;
   padding-left: 5px;
 }
-@media (max-width: 1440px) {
+@media (max-width: 1800px) {
   .capture-bar .device-btn {
     min-width: 56px;
   }
