@@ -1651,4 +1651,8 @@ export interface LoadedCapture {
   session: EdgewiseSession | null
   sim?: SimulationMeta | null
   hasSamplerate?: boolean
+  /** Channel counts of the devices of a set. */
+  devices?: number[]
+  /** What couldn't be read, if the rest could. */
+  notice?: string
 }

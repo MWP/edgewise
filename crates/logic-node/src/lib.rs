@@ -830,7 +830,20 @@ impl Engine {
 
     #[napi]
     pub fn export_vcd(&self, path: String, names: Vec<String>) -> Result<()> {
-        logic_core::formats::export_vcd(&self.inner.snapshot(), &names, Path::new(&path)).map_err(err)
+        self.inner.export_vcd(Path::new(&path), &names).map_err(err)
+    }
+
+    /// The files that saving a capture from several devices as `path` writes, the index first.
+    #[napi]
+    pub fn set_files(&self, path: String) -> Vec<String> {
+        let files = logic_core::set::set_files(Path::new(&path), &self.inner.recorded_devices());
+        files.into_iter().map(|f| f.to_string_lossy().into_owned()).collect()
+    }
+
+    #[napi]
+    pub fn save_set(&self, path: String, names: Vec<String>, session: Option<Value>) -> Result<()> {
+        let session = session.filter(|v| !v.is_null()).map(from_json::<EdgewiseSession>).transpose()?;
+        self.inner.save_set(Path::new(&path), &names, session).map(|_| ()).map_err(err)
     }
 
     // ---- capture diff (Golden vs. Suspect) ----

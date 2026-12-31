@@ -28,13 +28,15 @@ pub enum Command {
 
 #[derive(Debug, Args)]
 pub struct CaptureArgs {
-    /// Device ID (e.g. demo, fx2:..., saleae:..., sump:<port>[@<baud>], sigrok:...) or "auto"
+    /// Device ID (e.g. demo, fx2:..., saleae:..., sump:<port>[@<baud>], sigrok:...) or "auto".
+    /// Repeat to record from up to 4 devices together
     #[arg(long, default_value = "auto")]
-    pub device: String,
+    pub device: Vec<String>,
 
-    /// Sample rate in Hz or with unit suffix (e.g. 20000000, 20M, 20MHz, 500kHz)
+    /// Sample rate in Hz or with unit suffix (e.g. 20000000, 20M, 20MHz, 500kHz).
+    /// With several devices: once for all, or once per device
     #[arg(long)]
-    pub rate: Option<String>,
+    pub rate: Vec<String>,
 
     /// Capture duration (e.g. 20ms, 500us, 1s, 0.25)
     #[arg(long, conflicts_with = "samples")]
@@ -44,11 +46,12 @@ pub struct CaptureArgs {
     #[arg(long, conflicts_with = "duration")]
     pub samples: Option<u64>,
 
-    /// Trigger term(s), e.g. D0=falling or 5:high,6:rising (repeatable)
+    /// Trigger term(s), e.g. D0=falling or 5:high,6:rising (repeatable). With several devices,
+    /// put the device's position first: 2/D0=falling
     #[arg(long = "trigger", value_name = "SPEC")]
     pub triggers: Vec<String>,
 
-    /// Pulse-width trigger: <ch>:<high|low>:<less|greater>:<dur> (e.g. D0:high:less:5us)
+    /// Pulse-width trigger: <ch>:<high|low>:<less|greater>:<dur> (e.g. D0:high:less:5us, or 2/D0:... with several devices)
     #[arg(long = "pulse-trigger", value_name = "SPEC")]
     pub pulse_trigger: Option<String>,
 
@@ -56,21 +59,22 @@ pub struct CaptureArgs {
     #[arg(long, default_value_t = 0.1)]
     pub pretrigger: f64,
 
-    /// Input logic voltage threshold in volts (for programmable hardware such as SLogic16U3)
+    /// Input logic voltage threshold in volts (for programmable hardware such as SLogic16U3).
+    /// With several devices: once for all, or once per device
     #[arg(long, value_name = "VOLTS")]
-    pub threshold: Option<f64>,
+    pub threshold: Vec<f64>,
 
     /// Maximum wait time for trigger + capture completion (e.g. 15s)
     #[arg(long)]
     pub timeout: Option<String>,
 
-    /// Output capture file (.sr or .vcd)
+    /// Output capture file: .sr or .vcd, or with several devices .ewset (plus one .sr per device) or .vcd
     #[arg(short = 'o', long = "output", value_name = "FILE")]
     pub output: PathBuf,
 
-    /// Optional comma-separated channel names stored in output metadata
+    /// Optional comma-separated channel names stored in output metadata (repeat for each device)
     #[arg(long, value_name = "NAMES")]
-    pub channels: Option<String>,
+    pub channels: Vec<String>,
 
     /// Extra firmware search directory (repeatable)
     #[arg(long = "firmware-dir", value_name = "DIR")]

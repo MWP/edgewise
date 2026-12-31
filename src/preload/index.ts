@@ -15,7 +15,7 @@ const bridge = {
     }
     return filePath
   },
-  saveDialog: (kind: 'sr' | 'vcd' | 'csv' | 'json'): Promise<string | null> => ipcRenderer.invoke('dialog:save', kind),
+  saveDialog: (kind: 'sr' | 'ewset' | 'vcd' | 'csv' | 'json'): Promise<string | null> => ipcRenderer.invoke('dialog:save', kind),
   copyText: (text: string): Promise<void> => ipcRenderer.invoke('clipboard:write', text),
   openFirmwareFolder: () => ipcRenderer.invoke('firmware:open'),
   chooseFirmware: (file: string): Promise<boolean> => ipcRenderer.invoke('firmware:missing', file),

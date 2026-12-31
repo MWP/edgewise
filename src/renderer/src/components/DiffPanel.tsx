@@ -115,7 +115,7 @@ export function DiffPanel() {
           className="pill"
           data-testid="diff-load-btn"
           onClick={() => void loadReferenceFile()}
-          title="Load a .sr, .fst, .vcd, or .ghw file as Golden Reference without replacing active capture"
+          title="Load a .sr, .ewset, .fst, .vcd, or .ghw file as Golden Reference without replacing active capture"
         >
           <FolderOpen size={11} />
           Load .sr / .fst / .vcd…

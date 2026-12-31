@@ -1389,6 +1389,7 @@ describe('desktop drag-and-drop capture open (#199)', () => {
 
   it('recognizes supported capture and simulation extensions case-insensitively', () => {
     expect(isSupportedCaptureName('trace.sr')).toBe(true)
+    expect(isSupportedCaptureName('bench.ewset')).toBe(true)
     expect(isSupportedCaptureName('capture.SR')).toBe(true)
     expect(isSupportedCaptureName('export.csv')).toBe(true)
     expect(isSupportedCaptureName('sim.fst')).toBe(true)

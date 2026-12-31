@@ -123,6 +123,16 @@ pub fn parse_trigger_terms(specs: &[String]) -> Result<Vec<TriggerTerm>, CliErro
     Ok(terms)
 }
 
+/// Splits the device position off a trigger such as `2/D0=falling`, for `count` devices.
+/// Without one it belongs to the first device. Returns the device's index.
+pub fn split_device(spec: &str, count: usize) -> Result<(usize, &str), CliError> {
+    let Some((pos, rest)) = spec.split_once('/') else { return Ok((0, spec.trim())) };
+    match pos.trim().parse::<usize>() {
+        Ok(n) if (1..=count).contains(&n) => Ok((n - 1, rest.trim())),
+        _ => Err(CliError(format!("Invalid device position '{}' in trigger '{spec}' (expected 1 to {count})", pos.trim()))),
+    }
+}
+
 /// Parse `--pulse-trigger <ch>:<high|low>:<less|greater>:<dur>`.
 pub fn parse_pulse_trigger(spec: &str) -> Result<PulseTrigger, CliError> {
     let parts: Vec<&str> = spec.split(':').map(str::trim).collect();

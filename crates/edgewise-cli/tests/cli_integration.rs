@@ -890,3 +890,66 @@ fn capture_sump_device_spec_validation_and_error_reporting() {
     assert!(err.contains("/dev/nonexistent_edgewise_sump_cli_test"), "stderr: {err}");
 }
 
+
+#[test]
+fn capture_from_two_devices_to_a_set_and_vcd() {
+    let dir = TempDir::new("set");
+    let out = dir.join("bench.ewset");
+    let base = ["capture", "--device", "demo", "--device", "demo-2", "--duration", "30ms"];
+    let run = |more: &[&str], file: &Path| {
+        let file = file.to_str().unwrap().to_string();
+        run_cli(&[&base[..], more, &["-o", &file]].concat())
+    };
+    let r = run(&["--rate", "20M", "--rate", "4M", "--trigger", "2/D5=rising", "--channels", "TX", "--channels", "RX,SCL", "--json"], &out);
+    assert_eq!(r.status.code(), Some(0), "stderr: {}", stderr_str(&r));
+    let sum: serde_json::Value = serde_json::from_str(&stdout_str(&r)).unwrap();
+    let d = sum["devices"].as_array().unwrap();
+    assert_eq!((d[0]["name"].as_str(), d[1]["name"].as_str()), (Some("Demo"), Some("Demo 2")));
+    assert_eq!((d[0]["capturedSamples"].as_u64(), d[1]["capturedSamples"].as_u64()), (Some(600_000), Some(120_000)));
+    assert!(d[0]["triggerSample"].is_null() && d[1]["triggerSample"].is_u64(), "{sum}");
+    let slow = dir.join("bench - Demo 2.sr");
+    assert!(dir.join("bench - Demo.sr").exists());
+    let (cap, names) = logic_core::formats::load_sr(&slow).unwrap();
+    assert_eq!((cap.len(), names[0].as_str(), names[1].as_str(), names[2].as_str()), (120_000, "RX", "SCL", "D2"));
+
+    // The commands that analyse read one file at a time.
+    let r = run_cli(&["decode", out.to_str().unwrap(), "--auto-detect"]);
+    assert_eq!(r.status.code(), Some(2));
+    assert!(stderr_str(&r).contains("one of the .sr files"));
+    assert_eq!(run_cli(&["decode", slow.to_str().unwrap(), "--auto-detect"]).status.code(), Some(0));
+
+    let vcd = dir.join("both.vcd");
+    let r = run(&["--rate", "5M"], &vcd);
+    assert_eq!(r.status.code(), Some(0), "stderr: {}", stderr_str(&r));
+    assert!(std::fs::read_to_string(&vcd).unwrap().contains("$scope module Demo_2 $end"));
+
+    for (more, file, why) in [
+        (&["--trigger", "3/D0=low"][..], "x.ewset", "1 to 2"),
+        (&["--samples", "100"], "x.ewset", "--duration"),
+        (&["--rate", "1M"], "x.sr", ".ewset"),
+        (&["--rate", "1M", "--rate", "1M", "--rate", "1M"], "x.ewset", "3 times"),
+    ] {
+        let args: Vec<&str> = if more[0] == "--samples" { [&base[..5], more].concat() } else { [&base[..], more].concat() };
+        let file = dir.join(file);
+        let r = run_cli(&[&args[..], &["-o", file.to_str().unwrap()]].concat());
+        assert_eq!(r.status.code(), Some(2));
+        assert!(stderr_str(&r).contains(why), "{}", stderr_str(&r));
+    }
+    let r = run_cli(&["capture", "--device", "demo", "--device", "demo", "-o", dir.join("x.ewset").to_str().unwrap()]);
+    assert!(stderr_str(&r).contains("given twice"));
+    let r = run_cli(&["capture", "--device", "demo", "-o", dir.join("x.ewset").to_str().unwrap()]);
+    assert!(stderr_str(&r).contains("several devices"));
+}
+
+#[test]
+fn a_device_that_fails_leaves_the_rest_saved() {
+    let dir = TempDir::new("set-fail");
+    let out = dir.join("x.ewset");
+    let r = edgewise()
+        .env("EDGEWISE_TEST_DEVICES", "1")
+        .args(["capture", "--device", "demo", "--device", "demo-failing", "--rate", "1M", "--duration", "1s", "-o", out.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert_eq!(r.status.code(), Some(2));
+    assert!(stderr_str(&r).contains("The rest was saved") && out.exists(), "{}", stderr_str(&r));
+}

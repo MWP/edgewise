@@ -19,6 +19,13 @@ The workspace SHALL build a standalone `edgewise` binary from `crates/edgewise-c
 - **WHEN** `edgewise capture --device demo --rate 20MHz --duration 25ms --trigger D0=falling -o out.sr` runs
 - **THEN** the command exits 0 and writes a valid `.sr` archive containing 500,000 samples
 
+### Requirement: Headless capture from several devices
+`edgewise capture` SHALL accept `--device` two to four times and record from those devices together, writing an `.ewset` set or one `.vcd`. `--rate` and `--threshold` SHALL be given once for all devices or once for each. A trigger SHALL name its device by position (`2/D0=falling`) and otherwise belong to the first. `--json` SHALL list every device with its rate, sample counts, trigger, start and file. If a device fails, the command SHALL still save what the others recorded and exit non-zero. Commands that analyse a capture SHALL refuse an `.ewset` file and point to the `.sr` files beside it.
+
+#### Scenario: Two demo devices
+- **WHEN** `edgewise capture --device demo --rate 20M --device demo-2 --rate 4M --trigger 2/D5=rising --duration 30ms -o bench.ewset` runs
+- **THEN** it exits 0 and writes `bench.ewset`, `bench - Demo.sr` with 600,000 samples and `bench - Demo 2.sr` with 120,000 samples
+
 ### Requirement: Headless protocol decoding
 `edgewise decode <file>` SHALL load `.sr` or `.vcd` captures, run auto-detected protocols (`--auto-detect`) or explicit decoder configs (`--config`), and emit structured JSON or CSV annotations with trigger-relative timestamps.
 

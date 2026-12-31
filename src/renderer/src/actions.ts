@@ -2298,10 +2298,10 @@ export async function autoDetectUartBaud(decoderId: number) {
 
 // ---- files, simulation waveforms & exports ----
 
-export const SUPPORTED_CAPTURE_EXTS = ['.sr', '.csv', '.fst', '.vcd', '.ghw'] as const
+export const SUPPORTED_CAPTURE_EXTS = ['.sr', '.ewset', '.csv', '.fst', '.vcd', '.ghw'] as const
 
 export function isSupportedCaptureName(name: string): boolean {
-  return /\.(sr|csv|fst|vcd|ghw)$/i.test(name)
+  return /\.(sr|ewset|csv|fst|vcd|ghw)$/i.test(name)
 }
 
 export function isSimPath(path: string): boolean {
@@ -2341,6 +2341,7 @@ export async function reopenSimPicker() {
 
 async function applyLoadedCapture(path: string, loaded: LoadedCapture) {
   const { names, session, sim } = loaded
+  const counts = loaded.devices ?? [names.length]
   const missingSamplerate = loaded.hasSamplerate === false
   set({ analogRanges: {} })
   if (session) {
@@ -2364,7 +2365,7 @@ async function applyLoadedCapture(path: string, loaded: LoadedCapture) {
       )
     )
 
-    const channels = restoreSessionChannels(names, session)
+    const channels = restoreSessionChannels(names, session, counts)
     const decoderIdMap = new Map<number, number>()
     const restoredDecoders: DecoderInst[] = []
     const hasSigrokInSession = (session.decoders ?? []).some((d) => d?.config?.kind === 'sigrok')
@@ -2377,7 +2378,7 @@ async function applyLoadedCapture(path: string, loaded: LoadedCapture) {
       sigrokCatalog = st?.decoders ?? []
     }
     const parsedList = (session.decoders ?? [])
-      .map((rawDec, idx) => parseSessionDecoder(rawDec, names.length, idx))
+      .map((rawDec, idx) => parseSessionDecoder(rawDec, counts, idx))
       .filter((d): d is NonNullable<typeof d> => d !== null)
     const processedSessionIdx = new Set<number>()
     let sessionProgress = true
@@ -2482,13 +2483,13 @@ async function applyLoadedCapture(path: string, loaded: LoadedCapture) {
 
     const markers = restoreSessionUnifiedMarkers(session)
     const segmentRules = remapSegmentRules(session.segmentRules, decoderIdMap)
-    const contractRules = filterTimingContracts(session.timingContracts?.rules, names.length)
+    const contractRules = filterTimingContracts(session.timingContracts?.rules, counts)
     const contractScope: ContractScope = session.timingContracts?.scope === 'markers' ? 'markers' : 'full'
     const { specs: pipelineSpecs, activeSpecId } = remapPipelineSpecs(
       session.pipelineSpecs?.specs,
       session.pipelineSpecs?.activeSpecId,
       decoderIdMap,
-      names.length
+      counts
     )
     const initial = useStore.getInitialState()
 
@@ -2526,7 +2527,7 @@ async function applyLoadedCapture(path: string, loaded: LoadedCapture) {
   } else {
     const buses = makeBusTracks(sim)
     set({
-      channels: makeChannels(names.length, names),
+      channels: makeChannels(counts, names),
       channelDevices: [],
       edgePick: null,
       missingSamplerate,
@@ -2547,7 +2548,9 @@ async function applyLoadedCapture(path: string, loaded: LoadedCapture) {
   await pollStatus()
   fit()
   const base = path.split(/[\\/]/).pop() ?? path
-  if (sim && sim.buses.length > 0) {
+  if (loaded.notice) {
+    toast(`Opened ${base} without some of its files. ${loaded.notice}`)
+  } else if (sim && sim.buses.length > 0) {
     toast(`Opened ${base} (${names.length} pins, ${sim.buses.length} ${sim.buses.length === 1 ? 'bus' : 'buses'})`)
   } else if (missingSamplerate) {
     toast(`Opened ${base} — missing sample rate metadata (defaulted to 1 MHz; override in top bar)`)
@@ -2650,7 +2653,7 @@ export async function openFile() {
 export async function openDroppedFile(file: File) {
   if (!bridge.registerDroppedFile) return
   if (!isSupportedCaptureName(file.name)) {
-    toast(`Unsupported file "${file.name || 'dropped item'}" — drop a .sr, .csv, .fst, .vcd, or .ghw file`)
+    toast(`Unsupported file "${file.name || 'dropped item'}" — drop a .sr, .ewset, .csv, .fst, .vcd, or .ghw file`)
     return
   }
   try {
@@ -2723,11 +2726,15 @@ export async function loadWebDemo() {
 
 export async function saveFile(kind: 'sr' | 'vcd') {
   if (get().status.samples === 0) return toast('Nothing captured yet')
-  const path = await bridge.saveDialog(kind)
+  // Several devices are saved as one .sr file each, with an index beside them.
+  const several = kind === 'sr' && Boolean(get().status.devices?.length)
+  const path = await bridge.saveDialog(several ? 'ewset' : kind)
   if (!path) return
   const names = hardwareChannelNames()
   try {
-    await (kind === 'sr' ? engine.save(path, names, buildSessionFromState(get())) : engine.exportVcd(path, names))
+    if (several) await engine.saveSet(path, names, buildSessionFromState(get()))
+    else if (kind === 'sr') await engine.save(path, names, buildSessionFromState(get()))
+    else await engine.exportVcd(path, names)
     toast(`Saved ${path.split(/[\\/]/).pop()}`)
   } catch (e) {
     toast(String((e as Error).message ?? e))

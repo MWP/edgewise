@@ -62,7 +62,7 @@ See the [PulseView Alternative & Migration Guide](docs/pulseview-alternative.md)
 
 ### Hardware Setup, Live Capture & Triggers
 
-Pick a device (native FX2 with bundled firmware, native Saleae Logic 8, Raspberry Pi Pico, Sipeed SLogic with configurable 0.0–6.0 V threshold, native OLS / SUMP serial devices — auto-detected for dedicated OLS or paired once via **Connect serial / SUMP device…** inside the Device dropdown — any `sigrok-cli` analyzer, or the built-in mixed-signal Demo device), set sample rate and duration (fixed or **Until stopped** with configurable pre-trigger history), and arm edge, level, or pulse-width triggers right from the TopBar (with a filterable trigger popover for up to 64 channels) or by clicking any channel's inline trigger icon to cycle `Rising ↑`, `Falling ↓`, `Any edge ↕`, `High ▔`, or `Low ▁`. Press `Space` to stream live captures straight onto the trigger marker `T`. Tick two to four devices in the Device picker to record from all of them together, each at its own sample rate, on one time axis, and line them up in the Align menu by clicking the same event on both.
+Pick a device (native FX2 with bundled firmware, native Saleae Logic 8, Raspberry Pi Pico, Sipeed SLogic with configurable 0.0–6.0 V threshold, native OLS / SUMP serial devices — auto-detected for dedicated OLS or paired once via **Connect serial / SUMP device…** inside the Device dropdown — any `sigrok-cli` analyzer, or the built-in mixed-signal Demo device), set sample rate and duration (fixed or **Until stopped** with configurable pre-trigger history), and arm edge, level, or pulse-width triggers right from the TopBar (with a filterable trigger popover for up to 64 channels) or by clicking any channel's inline trigger icon to cycle `Rising ↑`, `Falling ↓`, `Any edge ↕`, `High ▔`, or `Low ▁`. Press `Space` to stream live captures straight onto the trigger marker `T`. Tick two to four devices in the Device picker to record from all of them together, each at its own sample rate, on one time axis, and line them up in the Align menu by clicking the same event on both. Such a capture is saved as one `.sr` file per device, which PulseView opens as usual, and a small `.ewset` file that opens them together again.
 
 ![Configuring capture settings and pre-trigger, cycling inline per-channel triggers, and streaming a live triggered capture onto marker T](docs/media/basics-capture-triggers.gif)
 
@@ -195,7 +195,7 @@ Trace end-to-end causality across an entire board in the **Pipeline** tab by cha
 `crates/edgewise-cli` wraps `logic-core` with **zero Electron or Node.js runtime dependency** so firmware and FPGA repos can gate pull requests on hardware captures or simulation traces:
 
 - `edgewise devices` — list connected native USB/serial analyzers and `sigrok-cli` devices.
-- `edgewise capture` — headless acquisition to `.sr` or `.vcd` with triggers and sample-count verification.
+- `edgewise capture` — headless acquisition to `.sr` or `.vcd` with triggers and sample-count verification, also from several devices together.
 - `edgewise decode` — auto-detect or explicit JSON protocol decoding to JSON/CSV (`--fail-on-error`).
 - `edgewise check` — evaluate declarative timing contracts (`.edgewise/contracts.json`) with `--strict`, JUnit XML, and Markdown reports.
 - `edgewise diff` — structural edge + Myers protocol diff against golden captures with JUnit/Markdown output.

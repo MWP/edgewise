@@ -70,6 +70,21 @@ The system SHALL integrate `wellen` to open `.fst`, `.vcd`, and `.ghw` simulatio
 - **WHEN** a user opens a `.fst` or `.vcd` file that is damaged or has content the reader can't handle, or loads one as a Golden Reference
 - **THEN** a notification shows "Opening <path>: <reason>", the app stays open, and the current capture and reference are unchanged
 
+### Requirement: Captures from several devices
+A capture from several devices SHALL be saved as one `.sr` file per device, named `<name> - <device>.sr`, and an index `<name>.ewset` beside them holding the device names, how they line up and the session. Each `.sr` file SHALL open on its own in PulseView and Edgewise. The index SHALL NOT contain device ids, serial numbers or folders. The app SHALL ask before replacing any of the files.
+
+Opening an `.ewset` SHALL restore all devices, their alignment and the session, and it SHALL also work as a Golden Reference. If the file of a device is missing or damaged, the others SHALL open, a notification SHALL name it, and its channels SHALL stay empty. An index that names a file outside its own folder, or that can't be read, SHALL be refused with the current capture unchanged.
+
+VCD export SHALL write all devices into one file on the common time axis, with a scope for each device and `x` where a device recorded nothing.
+
+#### Scenario: Save and reopen
+- **WHEN** a user lines up a capture from two devices, saves it and opens the `.ewset` file
+- **THEN** both devices appear with the same samples, alignment, channel names, decoders and markers
+
+#### Scenario: One file is missing
+- **WHEN** a user opens an `.ewset` file after one of its `.sr` files was deleted
+- **THEN** the other device opens and a notification names the missing file
+
 ### Requirement: Export decoded protocol data and diagnostic reports
 The system SHALL export decoded annotations from one or all active analyzers to CSV (`index,start_s,end_s,duration_s,decoder,row,class,value`) or JSON, and SHALL provide a one-click Copy Diagnostic Report action that copies a structured Markdown summary of capture metadata, per-channel signal stats, decoded protocol summaries and anomalies to the clipboard.
 
@@ -78,14 +93,14 @@ The system SHALL export decoded annotations from one or all active analyzers to 
 - **THEN** a CSV file is written with trigger-relative timestamps and all decoded values
 
 ### Requirement: Drag-and-drop capture open
-The desktop app SHALL allow users to drag and drop supported capture and simulation files (`.sr`, `.csv`, `.fst`, `.vcd`, `.ghw`) onto the window to open them. While dragging files over the window, the app SHALL display a visual drop overlay. Dropping a supported file SHALL open it using the same loading path as Open (including `.sr` session restore and the Signal Picker for wide or hierarchical simulation files). Dropping an unsupported file SHALL show an error notification, keep any currently loaded capture unchanged, and prevent the window from navigating away from the app. Dragging channel, bus, analog, or decoder tracks in the waveform gutter to reorder SHALL NOT show the file-drop overlay or interfere with OS file drops.
+The desktop app SHALL allow users to drag and drop supported capture and simulation files (`.sr`, `.ewset`, `.csv`, `.fst`, `.vcd`, `.ghw`) onto the window to open them. While dragging files over the window, the app SHALL display a visual drop overlay. Dropping a supported file SHALL open it using the same loading path as Open (including `.sr` session restore and the Signal Picker for wide or hierarchical simulation files). Dropping an unsupported file SHALL show an error notification, keep any currently loaded capture unchanged, and prevent the window from navigating away from the app. Dragging channel, bus, analog, or decoder tracks in the waveform gutter to reorder SHALL NOT show the file-drop overlay or interfere with OS file drops.
 
 #### Scenario: Drop a supported capture or simulation file
-- **WHEN** a user drags a `.sr`, `.csv`, `.fst`, `.vcd`, or `.ghw` file over the desktop window and drops it
+- **WHEN** a user drags a `.sr`, `.ewset`, `.csv`, `.fst`, `.vcd`, or `.ghw` file over the desktop window and drops it
 - **THEN** a drop overlay is visible while hovering, hides on drop, and the file opens in the workspace (showing the Signal Picker first when required for simulation files)
 
 #### Scenario: Drop an unsupported file
-- **WHEN** a user drops a file whose extension is not `.sr`, `.csv`, `.fst`, `.vcd`, or `.ghw` onto the desktop window
+- **WHEN** a user drops a file whose extension is not `.sr`, `.ewset`, `.csv`, `.fst`, `.vcd`, or `.ghw` onto the desktop window
 - **THEN** an error notification explains the unsupported file type, the existing capture remains loaded, and the window does not navigate
 
 #### Scenario: Track drag-to-reorder does not conflict with file drop

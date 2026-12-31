@@ -25,6 +25,12 @@ pub fn load_capture_with_rate(
     if !path.exists() {
         return Err(CliError(format!("Capture file not found: {}", path.display())));
     }
+    if logic_core::set::is_set_path(path) {
+        return Err(CliError(format!(
+            "{} is a capture from several devices; pass one of the .sr files beside it, or open it in the app",
+            path.display()
+        )));
+    }
     let (mut capture, raw_names) = if logic_core::sim::is_sim_file(path) {
         if samplerate_override.is_some() {
             return Err(CliError("--samplerate override is only supported for .sr captures".into()));

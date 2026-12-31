@@ -14,6 +14,7 @@ mod fst_check;
 pub mod pipeline;
 mod recording;
 pub mod session;
+pub mod set;
 pub mod sim;
 pub mod timeline;
 pub mod trigger;

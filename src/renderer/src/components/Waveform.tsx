@@ -1436,9 +1436,15 @@ const ChannelLabel = memo(function ChannelLabel({
       onDragEnd={onDragEnd}
     >
       <span className="ch-bar clickable" style={{ background: ch.color }} onClick={cycleColor} title="Click to change color" />
-      {tag && <DeviceTag name={tag} />}
-      {/* Beside a device name there is no room to say the default name twice. */}
-      {!(tag && ch.name === `D${ownChannel(ch.index)}`) && <span className="ch-index">D{ownChannel(ch.index)}</span>}
+      {/* A device name takes the place of the number, which goes below it unless it is the channel's name anyway. */}
+      {tag ? (
+        <span className="ch-source">
+          <DeviceTag name={tag} />
+          {ch.name !== `D${ownChannel(ch.index)}` && <span className="ch-index">D{ownChannel(ch.index)}</span>}
+        </span>
+      ) : (
+        <span className="ch-index">D{ownChannel(ch.index)}</span>
+      )}
       {editing ? (
         <input
           autoFocus

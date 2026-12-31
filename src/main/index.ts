@@ -2,7 +2,7 @@ import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, shell } from 'ele
 import { createRequire } from 'module'
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'fs'
 import { homedir } from 'os'
-import { join } from 'path'
+import { basename, join } from 'path'
 import { pathToFileURL } from 'url'
 import { resolveWinusbHelperPath, runElevatedWinusbInstall, type WinUsbInstallResult } from './winusb'
 import { installLinuxUdevRules, resolveUdevRulesPath, type LinuxUdevInstallResult } from './linux-udev'
@@ -34,7 +34,7 @@ const ENGINE_METHODS = new Set([
   'pinReference', 'loadReferenceFile', 'clearReference', 'referenceStatus', 'referenceRender', 'computeDiff',
   'suggestTimingContracts', 'evaluateTimingContracts',
   'suggestPipelines', 'tracePipeline',
-  'load', 'loadSession', 'loadSrWithRate', 'save', 'exportVcd',
+  'load', 'loadSession', 'loadSrWithRate', 'save', 'saveSet', 'exportVcd',
   'inspectSim', 'loadSim', 'simMeta', 'scalarStates', 'busSpans', 'busValueAt'
 ])
 
@@ -283,8 +283,9 @@ function createWindow() {
   else win.loadFile(join(__dirname, '../renderer/index.html'))
 }
 
-const SAVE_FILTERS: Record<'sr' | 'vcd' | 'csv' | 'json', { defaultPath: string; name: string; ext: string }> = {
+const SAVE_FILTERS: Record<'sr' | 'ewset' | 'vcd' | 'csv' | 'json', { defaultPath: string; name: string; ext: string }> = {
   sr: { defaultPath: 'capture.sr', name: 'sigrok session', ext: 'sr' },
+  ewset: { defaultPath: 'capture.ewset', name: 'Capture from several devices', ext: 'ewset' },
   vcd: { defaultPath: 'capture.vcd', name: 'Value Change Dump', ext: 'vcd' },
   csv: { defaultPath: 'decoded.csv', name: 'CSV (Decoded Protocol Data)', ext: 'csv' },
   json: { defaultPath: 'decoded.json', name: 'JSON (Decoded Protocol Data)', ext: 'json' }
@@ -303,22 +304,39 @@ app.whenReady().then(() => {
   ipcMain.handle('dialog:open', async () => {
     const r = await dialog.showOpenDialog(win!, {
       filters: [
-        { name: 'Captures & Simulations', extensions: ['sr', 'fst', 'vcd', 'ghw', 'csv'] },
+        { name: 'Captures & Simulations', extensions: ['sr', 'ewset', 'fst', 'vcd', 'ghw', 'csv'] },
         { name: 'Simulation Waveforms (FST / VCD / GHW)', extensions: ['fst', 'vcd', 'ghw'] },
         { name: 'CSV Waveform Export', extensions: ['csv'] },
-        { name: 'sigrok session', extensions: ['sr'] }
+        { name: 'sigrok session', extensions: ['sr'] },
+        { name: 'Capture from several devices', extensions: ['ewset'] }
       ],
       properties: ['openFile']
     })
     return r.canceled ? null : r.filePaths[0]
   })
-  ipcMain.handle('dialog:save', async (_e, kind: 'sr' | 'vcd' | 'csv' | 'json') => {
+  ipcMain.handle('dialog:save', async (_e, kind: 'sr' | 'ewset' | 'vcd' | 'csv' | 'json') => {
     const f = SAVE_FILTERS[kind] ?? SAVE_FILTERS.sr
     const r = await dialog.showSaveDialog(win!, {
       defaultPath: f.defaultPath,
       filters: [{ name: f.name, extensions: [f.ext] }]
     })
-    return r.canceled ? null : r.filePath
+    if (r.canceled || !r.filePath) return null
+    if (kind !== 'ewset') return r.filePath
+    // The save dialog only asked about the file typed in, not about those saved beside it.
+    const files: string[] = engine.setFiles(r.filePath)
+    const taken = files.filter((p) => p !== r.filePath && existsSync(p))
+    if (taken.length > 0) {
+      const { response } = await dialog.showMessageBox(win!, {
+        type: 'warning',
+        message: taken.length === 1 ? 'Replace a file?' : `Replace ${taken.length} files?`,
+        detail: `Saving also replaces:\n${taken.map((p) => basename(p)).join('\n')}`,
+        buttons: ['Replace', 'Cancel'],
+        defaultId: 1,
+        cancelId: 1
+      })
+      if (response !== 0) return null
+    }
+    return files[0]
   })
   ipcMain.handle('clipboard:write', (_e, text: string) => clipboard.writeText(text))
   ipcMain.handle('firmware:open', () => shell.openPath(userFirmwareDir))

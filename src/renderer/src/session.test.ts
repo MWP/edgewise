@@ -42,6 +42,7 @@ import {
 } from './actions'
 import {
   buildSessionFromState,
+  parseSessionDecoder,
   remapPipelineSpecs,
   remapSegmentRules,
   restoreSessionChannels,
@@ -74,6 +75,18 @@ beforeEach(() => {
   vi.mocked(engine.status).mockReset()
   vi.mocked(engine.loadSession).mockReset()
   vi.mocked(engine.save).mockReset()
+})
+
+describe('sessions of several devices', () => {
+  it('restores channels, rules and decoders by channel number', () => {
+    const session = { version: 1, channels: [{ index: 65, name: 'SCL', color: '#123456', visible: false, trigger: null }, { index: 5, name: 'gone', color: '#123456', visible: true, trigger: null }], channelOrder: [65, 5, 0] } as unknown as EdgewiseSession
+    const chs = restoreSessionChannels(['A', 'B', 'C', 'D'], session, [2, 2])
+    expect(chs.map((c) => c.index)).toEqual([65, 0, 1, 64])
+    expect(chs.map((c) => c.name)).toEqual(['SCL', 'A', 'B', 'C'])
+    const uart = (channel: number) => ({ id: 1, name: 'u', color: '#ffffff', visible: true, config: { kind: 'uart', channel } }) as never
+    expect(parseSessionDecoder(uart(65), [2, 2], 0)).not.toBeNull()
+    expect(parseSessionDecoder(uart(5), [2, 2], 0)).toBeNull()
+  })
 })
 
 describe('session serialization and restoration', () => {

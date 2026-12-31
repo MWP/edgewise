@@ -63,6 +63,26 @@ Key flags:
 - `--firmware-dir <dir>`: extra search folder for FX2/Saleae firmware (also honors `EDGEWISE_FIRMWARE_DIR` and standard OS Edgewise/sigrok firmware paths).
 - Exits non-zero on USB stalls, timeouts, or captures delivering fewer than the requested number of samples.
 
+Repeat `--device` to record from two to four devices together:
+
+```bash
+edgewise capture \
+  --device demo --rate 20M --channels TX,SCL,SDA \
+  --device demo-2 --rate 4M \
+  --trigger 2/D5=rising \
+  --duration 100ms \
+  -o bench.ewset
+```
+
+- This writes `bench - Demo.sr` and `bench - Demo 2.sr`, and `bench.ewset`, which opens them together in the app. An existing file with one of these names is replaced. With `-o bench.vcd`, all devices go into one file on a common time axis.
+- The first `--rate`, `--threshold` and `--channels` belong to the first `--device`, the second ones to the second, and so on. A single `--rate` or `--threshold` applies to all devices.
+- Triggers name the device by its position: `--trigger 2/D5=rising`, `--pulse-trigger 2/D0:high:less:5us`. Without a position they belong to the first device. Conditions on one device must all be met; between devices, the first one whose conditions are met starts the capture on all.
+- Use `--duration`; `--samples` works with one device only.
+- The devices are placed by when their samples arrived, which can be off by milliseconds. Line them up exactly with the Align menu in the app.
+- `--json` lists each device with its sample rate, sample counts, trigger, start time and file.
+- If a device fails, what the others recorded is still saved, and the command exits non-zero.
+- The other commands read one `.sr` file of the set at a time.
+
 ### `edgewise decode`
 
 Decode `.sr` or `.vcd` captures using automatic protocol detection or explicit JSON decoder configs:

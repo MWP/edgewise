@@ -6,6 +6,7 @@
 //! and every string/config value is sanitized so API keys, secrets, and local
 //! filesystem paths are never written into `.sr` files.
 
+use crate::capture::MAX_CHANNELS;
 use crate::contracts::TimingContractRule;
 use crate::pipeline::{PipelineSpec, StageKind};
 use serde::{Deserialize, Serialize};
@@ -214,25 +215,50 @@ impl EdgewiseSession {
         Some(session)
     }
 
+    /// Moves every position by `by` samples of the time axis.
+    pub fn shift(&mut self, by: i64) {
+        if by == 0 {
+            return;
+        }
+        let mv = |v: u64| v.saturating_add_signed(by);
+        self.trigger_sample = self.trigger_sample.map(mv);
+        for m in [&mut self.markers.a, &mut self.markers.b].into_iter().flatten() {
+            *m = (*m + by as f64).max(0.0);
+        }
+        self.bookmarks.iter_mut().for_each(|b| b.sample = mv(b.sample));
+        for sp in &mut self.pipeline_specs.specs {
+            sp.start_sample = sp.start_sample.map(mv);
+            sp.end_sample = sp.end_sample.map(mv);
+        }
+    }
+
     /// Validate and scrub all fields so no secrets, API keys, local paths, or invalid
     /// values are ever serialized into or restored from `edgewise.json`.
     pub fn sanitize(&mut self, channel_count: usize, probe_names: &[String], capture_len: Option<u64>) {
+        self.sanitize_channels(&(0..channel_count).collect::<Vec<_>>(), probe_names, capture_len);
+    }
+
+    /// Like `sanitize`, for the channel numbers of several devices, which have gaps.
+    /// `probe_names` is indexed by channel number.
+    pub fn sanitize_channels(&mut self, channels: &[usize], probe_names: &[String], capture_len: Option<u64>) {
+        let known: HashSet<usize> = channels.iter().copied().collect();
+        let refused = |ch: u8| !known.is_empty() && !known.contains(&(ch as usize));
         self.version = SESSION_SCHEMA_VERSION;
 
-        // Channels: normalize to hardware indices 0..channel_count.
+        // Channels: exactly the known hardware indices.
         let mut by_idx: HashMap<usize, SessionChannel> = HashMap::new();
         for ch in std::mem::take(&mut self.channels) {
-            if ch.index < channel_count {
+            if known.contains(&ch.index) {
                 by_idx.entry(ch.index).or_insert(ch);
             }
         }
-        let mut normalized_channels = Vec::with_capacity(channel_count);
-        for i in 0..channel_count {
+        let mut normalized_channels = Vec::with_capacity(channels.len());
+        for &i in channels {
             let fallback_name = probe_names
                 .get(i)
                 .map(|s| sanitize_text(s))
                 .filter(|s| !s.is_empty())
-                .unwrap_or_else(|| format!("D{i}"));
+                .unwrap_or_else(|| format!("D{}", i % MAX_CHANNELS));
             let default_color = DEFAULT_CHANNEL_PALETTE[i % DEFAULT_CHANNEL_PALETTE.len()].to_string();
             if let Some(ch) = by_idx.remove(&i) {
                 let name = sanitize_text(&ch.name);
@@ -259,13 +285,13 @@ impl EdgewiseSession {
 
         // Channel order: deduplicated valid hardware indices, completing any missing ones.
         let mut seen_order = HashSet::new();
-        let mut order = Vec::with_capacity(channel_count);
+        let mut order = Vec::with_capacity(channels.len());
         for idx in std::mem::take(&mut self.channel_order) {
-            if idx < channel_count && seen_order.insert(idx) {
+            if known.contains(&idx) && seen_order.insert(idx) {
                 order.push(idx);
             }
         }
-        for i in 0..channel_count {
+        for &i in channels {
             if seen_order.insert(i) {
                 order.push(i);
             }
@@ -345,7 +371,7 @@ impl EdgewiseSession {
         // Timing contracts: filter channel bounds, sanitize names and finite bounds.
         let mut clean_rules = Vec::new();
         for mut r in std::mem::take(&mut self.timing_contracts.rules) {
-            if channel_count > 0 && (r.source_ch as usize >= channel_count || r.target_ch as usize >= channel_count) {
+            if refused(r.source_ch) || refused(r.target_ch) {
                 continue;
             }
             r.id = sanitize_text(&r.id);
@@ -357,7 +383,7 @@ impl EdgewiseSession {
                 r.name = format!("D{} -> D{}", r.source_ch, r.target_ch);
             }
             if let Some(q) = r.qualifier_ch {
-                if channel_count > 0 && q as usize >= channel_count {
+                if refused(q) {
                     r.qualifier_ch = None;
                 }
             }
@@ -404,7 +430,7 @@ impl EdgewiseSession {
                         *group_gap_us = group_gap_us.filter(|v| v.is_finite() && *v >= 0.0);
                     }
                     StageKind::GpioEdge { channel, .. } => {
-                        if channel_count > 0 && *channel as usize >= channel_count {
+                        if refused(*channel) {
                             stages_ok = false;
                             break;
                         }

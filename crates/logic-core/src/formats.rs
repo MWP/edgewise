@@ -2,6 +2,7 @@
 
 use crate::capture::{all_channels_mask, unitsize_for_channels, Capture, Snapshot, MAX_CHANNELS};
 use crate::decoders::{class, Annotation};
+use crate::timeline::Timeline;
 use crate::session::{EdgewiseSession, EDGEWISE_SESSION_ENTRY, MAX_SESSION_JSON_BYTES};
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
@@ -923,6 +924,60 @@ pub fn export_vcd(snap: &Snapshot, names: &[String], path: &Path) -> Result<(), 
     let t = snap.len as u128 * 1_000_000_000_000 / rate;
     writeln!(w, "#{t}").map_err(|x| e(&x))?;
     Ok(())
+}
+
+/// Exports several devices lined up on their time axis, each as a scope of its own. Outside a
+/// device's recording its signals are `x`.
+pub fn export_vcd_timeline(t: &Timeline, names: &[Vec<String>], path: &Path) -> Result<(), String> {
+    if let [only] = &t.parts[..] {
+        return export_vcd(&only.snap, &names[0], path);
+    }
+    let e = |err: &dyn std::fmt::Display| format!("Exporting {}: {err}", path.display());
+    let word = |s: &str| s.split_whitespace().collect::<Vec<_>>().join("_");
+    // Two characters are enough for all channels of all devices.
+    let id = |d: usize, c: usize| {
+        let n = d * MAX_CHANNELS + c;
+        format!("{}{}", (b'!' + (n / 90) as u8) as char, (b'!' + (n % 90) as u8) as char)
+    };
+    let mut w = std::io::BufWriter::new(std::fs::File::create(path).map_err(|x| e(&x))?);
+    let mut head = String::from("$version Edgewise $end\n$timescale 1 ps $end\n");
+    let mut start = String::from("#0\n");
+    for (d, p) in t.parts.iter().enumerate() {
+        head += &format!("$scope module {} $end\n", word(&p.name));
+        for c in 0..p.snap.meta.channels {
+            head += &format!("$var wire 1 {} {} $end\n", id(d, c), word(names[d].get(c).map_or("", |n| n.as_str())));
+            start += &format!("x{}\n", id(d, c));
+        }
+        head += "$upscope $end\n";
+    }
+    head += "$enddefinitions $end\n";
+    w.write_all((head + &start).as_bytes()).map_err(|x| e(&x))?;
+
+    // The next event of each device, as (position, sample); its end is sample `len`.
+    let mut next: Vec<Option<(u64, u64)>> = t.parts.iter().map(|p| (p.snap.len > 0).then(|| (p.at.to_axis(0), 0))).collect();
+    let mut at = 0;
+    while let Some((pos, i, d)) = next.iter().enumerate().filter_map(|(d, n)| n.map(|(pos, i)| (pos, i, d))).min() {
+        let p = &t.parts[d];
+        let mut s = String::new();
+        if pos > at {
+            s += &format!("#{}\n", pos as u128 * 1_000_000_000_000 / t.samplerate.max(1) as u128);
+            at = pos;
+        }
+        let len = p.snap.len;
+        let (value, before) = (if i < len { p.snap.get(i) } else { 0 }, if i > 0 && i < len { Some(p.snap.get(i - 1)) } else { None });
+        for c in 0..p.snap.meta.channels {
+            if before.map_or(true, |b| (b ^ value) >> c & 1 == 1) {
+                let level = if i == len { 'x' } else if value >> c & 1 == 1 { '1' } else { '0' };
+                s += &format!("{level}{}\n", id(d, c));
+            }
+        }
+        w.write_all(s.as_bytes()).map_err(|x| e(&x))?;
+        next[d] = (i < len).then(|| {
+            let i = p.snap.next_change(all_channels_mask(p.snap.meta.channels), i).unwrap_or(len);
+            (p.at.to_axis(i), i)
+        });
+    }
+    w.flush().map_err(|x| e(&x))
 }
 
 fn csv_escape(s: &str) -> String {

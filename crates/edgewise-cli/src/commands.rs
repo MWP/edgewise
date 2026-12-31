@@ -8,7 +8,7 @@ use crate::format::{
 };
 use crate::io::{discover_firmware_dirs, emit_output, load_capture, load_capture_with_rate, write_text_file};
 use crate::parse::{
-    load_contracts, load_decoder_specs, parse_duration_s, parse_pulse_trigger, parse_rate, parse_trigger_terms,
+    load_contracts, load_decoder_specs, parse_duration_s, parse_pulse_trigger, parse_rate, parse_trigger_terms, split_device,
     topological_order, DecoderSpec,
 };
 use crate::{CliError, CliOutcome};
@@ -18,8 +18,9 @@ use logic_core::contracts::{self, TimingContractResult, TimingContractRule};
 use logic_core::decoders::{self, class, Annotation, DecoderConfig, ProtocolFrame};
 use logic_core::devices::{self, DeviceInfo};
 use logic_core::diff::{self, DiffAnchor, ReferenceCapture, ReferenceDecoder};
-use logic_core::engine::{AcqState, Engine, StartOptions};
+use logic_core::engine::{AcqState, DeviceStart, Engine, StartOptions};
 use serde::Serialize;
+use std::path::Path;
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -527,6 +528,41 @@ struct CaptureSummaryJson {
     output: String,
 }
 
+/// Fits a sample count to what the device's memory allows, and says so if that changes it.
+fn fit_sample_limit(dev: &DeviceInfo, sample_limit: u64) -> u64 {
+    let Some(max) = dev.max_samples else { return sample_limit };
+    let adjusted = if dev.driver == devices::sump::DRIVER_NAME {
+        devices::sump::compute_target_samples(sample_limit, max) as u64
+    } else {
+        sample_limit.min(max).max(1)
+    };
+    if adjusted != sample_limit {
+        eprintln!(
+            "note: device '{}' supports {} samples (max {}); adjusting capture from {} to {} samples",
+            dev.name,
+            if dev.driver == devices::sump::DRIVER_NAME {
+                "multiples of 4"
+            } else {
+                "bounded"
+            },
+            max,
+            sample_limit,
+            adjusted
+        );
+    }
+    adjusted
+}
+
+fn create_parent(output: &Path) -> Result<(), CliError> {
+    if let Some(parent) = output.parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent)
+                .map_err(|e| CliError(format!("Creating directory {}: {e}", parent.display())))?;
+        }
+    }
+    Ok(())
+}
+
 fn cmd_capture(args: CaptureArgs) -> Result<CliOutcome, CliError> {
     if !(0.0..=0.99).contains(&args.pretrigger) || !args.pretrigger.is_finite() {
         return Err(CliError(format!(
@@ -537,13 +573,24 @@ fn cmd_capture(args: CaptureArgs) -> Result<CliOutcome, CliError> {
 
     let engine = Engine::new();
     engine.set_firmware_dirs(discover_firmware_dirs(&args.firmware_dirs));
-    if let Some(p) = args.sigrok_path {
-        engine.set_sigrok_path(Some(p));
+    if let Some(p) = &args.sigrok_path {
+        engine.set_sigrok_path(Some(p.clone()));
+    }
+    if args.device.len() > 1 {
+        return capture_together(&engine, args);
+    }
+    if logic_core::set::is_set_path(&args.output) {
+        return Err(CliError("An .ewset file is for several devices; use .sr or .vcd for one".into()));
+    }
+    for (what, given) in [("--rate", args.rate.len()), ("--threshold", args.threshold.len()), ("--channels", args.channels.len())] {
+        if given > 1 {
+            return Err(CliError(format!("{what} is given {given} times for one device")));
+        }
     }
 
-    let dev = resolve_device(&engine, &args.device, args.rescan, args.no_demo)?;
+    let dev = resolve_device(&engine, &args.device[0], args.rescan, args.no_demo)?;
 
-    let samplerate = match &args.rate {
+    let samplerate = match args.rate.first() {
         Some(r) => parse_rate(r)?,
         None => dev.default_samplerate,
     };
@@ -569,28 +616,7 @@ fn cmd_capture(args: CaptureArgs) -> Result<CliOutcome, CliError> {
         }
     };
 
-    if let Some(max) = dev.max_samples {
-        let adjusted = if dev.driver == devices::sump::DRIVER_NAME {
-            devices::sump::compute_target_samples(sample_limit, max) as u64
-        } else {
-            sample_limit.min(max).max(1)
-        };
-        if adjusted != sample_limit {
-            eprintln!(
-                "note: device '{}' supports {} samples (max {}); adjusting capture from {} to {} samples",
-                dev.name,
-                if dev.driver == devices::sump::DRIVER_NAME {
-                    "multiples of 4"
-                } else {
-                    "bounded"
-                },
-                max,
-                sample_limit,
-                adjusted
-            );
-            sample_limit = adjusted;
-        }
-    }
+    sample_limit = fit_sample_limit(&dev, sample_limit);
 
     let trigger = parse_trigger_terms(&args.triggers)?;
     let pulse_trigger = match &args.pulse_trigger {
@@ -615,7 +641,7 @@ fn cmd_capture(args: CaptureArgs) -> Result<CliOutcome, CliError> {
             pulse_trigger,
             pretrigger: args.pretrigger,
             pretrigger_time: 0.1,
-            voltage_threshold: args.threshold,
+            voltage_threshold: args.threshold.first().copied(),
             devices: vec![],
         })
         .map_err(CliError)?;
@@ -667,7 +693,7 @@ fn cmd_capture(args: CaptureArgs) -> Result<CliOutcome, CliError> {
         )));
     }
 
-    let names: Vec<String> = match &args.channels {
+    let names: Vec<String> = match args.channels.first() {
         Some(raw) => {
             let parsed: Vec<String> = raw.split(',').map(|s| s.trim().to_string()).collect();
             (0..snap.meta.channels)
@@ -683,12 +709,7 @@ fn cmd_capture(args: CaptureArgs) -> Result<CliOutcome, CliError> {
         None => (0..snap.meta.channels).map(|i| format!("D{i}")).collect(),
     };
 
-    if let Some(parent) = args.output.parent() {
-        if !parent.as_os_str().is_empty() {
-            std::fs::create_dir_all(parent)
-                .map_err(|e| CliError(format!("Creating directory {}: {e}", parent.display())))?;
-        }
-    }
+    create_parent(&args.output)?;
 
     let is_vcd = args
         .output
@@ -737,6 +758,227 @@ fn cmd_capture(args: CaptureArgs) -> Result<CliOutcome, CliError> {
         )?;
     }
 
+    Ok(CliOutcome::Pass)
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DeviceSummaryJson {
+    device_id: String,
+    device_name: String,
+    name: String,
+    samplerate: u64,
+    channels: usize,
+    requested_samples: u64,
+    captured_samples: u64,
+    trigger_sample: Option<u64>,
+    /// Start against the fastest device, told by when the samples arrived.
+    start_s: f64,
+    /// Why the device stopped early, if it did.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    problem: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    file: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SetSummaryJson {
+    devices: Vec<DeviceSummaryJson>,
+    duration_s: f64,
+    elapsed_ms: u64,
+    output: String,
+}
+
+/// Short, unique name for a device, as the app chooses it: "Demo device" becomes "Demo".
+fn short_device_name(full: &str, taken: &[String]) -> String {
+    let words: Vec<&str> = full.split_whitespace().collect();
+    let is = |w: Option<&&str>, any: &[&str]| w.is_some_and(|w| any.iter().any(|a| w.eq_ignore_ascii_case(a)));
+    let mut kept = Vec::new();
+    let mut i = 0;
+    while i < words.len() {
+        let analyzer = |k: usize| is(words.get(k), &["analyzer", "analyser"]);
+        if is(words.get(i), &["logic"]) && analyzer(i + 1) {
+            i += 2;
+        } else if analyzer(i) || is(words.get(i), &["device"]) {
+            i += 1;
+        } else {
+            kept.push(words[i]);
+            i += 1;
+        }
+    }
+    let base = if kept.is_empty() { words.join(" ") } else { kept.join(" ") };
+    let cut = |n: usize| base.chars().take(n).collect::<String>().trim().to_string();
+    let mut name = if base.is_empty() { "Device".to_string() } else { cut(16) };
+    let mut n = 2;
+    while taken.contains(&name) {
+        name = format!("{} {n}", cut(14));
+        n += 1;
+    }
+    name
+}
+
+/// `edgewise capture` with `--device` given several times.
+fn capture_together(engine: &Engine, args: CaptureArgs) -> Result<CliOutcome, CliError> {
+    let count = args.device.len();
+    let is_vcd = args.output.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("vcd"));
+    if !is_vcd && !logic_core::set::is_set_path(&args.output) {
+        return Err(CliError("Captures from several devices are saved as .ewset or .vcd".into()));
+    }
+    if count > logic_core::timeline::MAX_DEVICES {
+        return Err(CliError(format!("At most {} devices can record together", logic_core::timeline::MAX_DEVICES)));
+    }
+    if args.samples.is_some() {
+        return Err(CliError("Use --duration with several devices, as each has its own sample rate".into()));
+    }
+    for (what, given) in [("--rate", args.rate.len()), ("--threshold", args.threshold.len())] {
+        if given > 1 && given != count {
+            return Err(CliError(format!("{what} is given {given} times for {count} devices (expected once, or once per device)")));
+        }
+    }
+    if args.channels.len() > count {
+        return Err(CliError(format!("--channels is given {} times for {count} devices", args.channels.len())));
+    }
+    let seconds = match &args.duration {
+        Some(d) => parse_duration_s(d)?,
+        None => 0.1,
+    };
+
+    let mut triggers = vec![Vec::new(); count];
+    for item in args.triggers.iter().flat_map(|s| s.split(',')).map(str::trim).filter(|s| !s.is_empty()) {
+        let (d, spec) = split_device(item, count)?;
+        triggers[d].extend(parse_trigger_terms(&[spec.to_string()])?);
+    }
+    let mut pulse = vec![None; count];
+    if let Some(spec) = &args.pulse_trigger {
+        let (d, spec) = split_device(spec, count)?;
+        pulse[d] = Some(parse_pulse_trigger(spec)?);
+    }
+
+    let mut infos: Vec<DeviceInfo> = Vec::new();
+    let mut starts: Vec<DeviceStart> = Vec::new();
+    for (d, requested) in args.device.iter().enumerate() {
+        let dev = resolve_device(engine, requested, args.rescan, args.no_demo)?;
+        if infos.iter().any(|i| i.id == dev.id) {
+            return Err(CliError(format!("Device '{}' is given twice", dev.id)));
+        }
+        let samplerate = match args.rate.get(d).or(args.rate.first()) {
+            Some(r) => parse_rate(r)?,
+            None => dev.default_samplerate,
+        };
+        let taken: Vec<String> = starts.iter().map(|s| s.name.clone()).collect();
+        starts.push(DeviceStart {
+            device_id: dev.id.clone(),
+            name: short_device_name(&dev.name, &taken),
+            samplerate,
+            sample_limit: fit_sample_limit(&dev, ((seconds * samplerate as f64).round() as u64).max(1)),
+            trigger: std::mem::take(&mut triggers[d]),
+            pulse_trigger: pulse[d].take(),
+            voltage_threshold: args.threshold.get(d).or(args.threshold.first()).copied(),
+            ppm: 0.0,
+        });
+        infos.push(dev);
+    }
+
+    let timeout_s = match &args.timeout {
+        Some(t) => parse_duration_s(t)?,
+        None => seconds + 15.0,
+    };
+    let timeout = Duration::from_secs_f64(timeout_s.max(1.0));
+    let started = Instant::now();
+    engine
+        .start(StartOptions {
+            device_id: starts[0].device_id.clone(),
+            samplerate: starts[0].samplerate,
+            sample_limit: 0,
+            trigger: vec![],
+            pulse_trigger: None,
+            pretrigger: args.pretrigger,
+            pretrigger_time: 0.1,
+            voltage_threshold: None,
+            devices: starts.clone(),
+        })
+        .map_err(CliError)?;
+    let status = loop {
+        let st = engine.status();
+        if matches!(st.state, AcqState::Done | AcqState::Error) {
+            break st;
+        }
+        if started.elapsed() > timeout {
+            engine.stop();
+            return Err(CliError(format!("Capture timed out after {:.2}s (state: {:?})", started.elapsed().as_secs_f64(), st.state)));
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    engine.stop();
+    if status.state == AcqState::Error {
+        return Err(CliError(status.message));
+    }
+    if status.samples == 0 {
+        return Err(CliError("Capture finished with 0 samples".into()));
+    }
+
+    create_parent(&args.output)?;
+    let mut names = vec![String::new(); count * MAX_CHANNELS];
+    for (d, raw) in args.channels.iter().enumerate() {
+        for (c, name) in raw.split(',').take(MAX_CHANNELS).enumerate() {
+            names[d * MAX_CHANNELS + c] = name.trim().to_string();
+        }
+    }
+    let files = if is_vcd {
+        engine.export_vcd(&args.output, &names).map_err(CliError)?;
+        vec![]
+    } else {
+        engine.save_set(&args.output, &names, None).map_err(CliError)?
+    };
+
+    let devices: Vec<DeviceSummaryJson> = (0..count)
+        .map(|d| {
+            let st = &status.devices[d];
+            let snap = engine.device_snapshot(d);
+            let problem = if st.state == AcqState::Error {
+                Some(st.message.clone())
+            } else if snap.len < starts[d].sample_limit {
+                Some(format!("received {} of {} samples", snap.len, starts[d].sample_limit))
+            } else {
+                None
+            };
+            DeviceSummaryJson {
+                device_id: infos[d].id.clone(),
+                device_name: infos[d].name.clone(),
+                name: st.name.clone(),
+                samplerate: st.samplerate,
+                channels: st.channels,
+                requested_samples: starts[d].sample_limit,
+                captured_samples: snap.len,
+                trigger_sample: snap.meta.trigger,
+                start_s: st.offset / status.samplerate.max(1) as f64,
+                problem,
+                file: files.get(d + 1).map(|f| f.display().to_string()),
+            }
+        })
+        .collect();
+    let problems: Vec<String> = devices.iter().filter_map(|d| d.problem.as_ref().map(|p| format!("{}: {p}", d.name))).collect();
+    let summary = SetSummaryJson {
+        devices,
+        duration_s: status.samples as f64 / status.samplerate.max(1) as f64,
+        elapsed_ms: started.elapsed().as_millis() as u64,
+        output: args.output.display().to_string(),
+    };
+    if args.json {
+        emit_output(None, &serde_json::to_string_pretty(&summary).map_err(|e| CliError(e.to_string()))?)?;
+    } else {
+        let mut text = format!("Captured {:.3} ms from {count} devices -> {}", summary.duration_s * 1e3, summary.output);
+        for d in &summary.devices {
+            let trig = d.trigger_sample.map(|t| format!(", trigger at sample {t}")).unwrap_or_default();
+            text += &format!("\n  {}: {} samples @ {}, {} ch{trig}", d.name, d.captured_samples, fmt_rate(d.samplerate), d.channels);
+        }
+        emit_output(None, &text)?;
+    }
+    if !problems.is_empty() {
+        // What the others recorded is saved, but a script has to notice.
+        return Err(CliError(format!("{}. The rest was saved to {}", problems.join(". "), summary.output)));
+    }
     Ok(CliOutcome::Pass)
 }
 

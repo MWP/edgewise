@@ -14,6 +14,7 @@ use crate::devices::sigrok;
 use crate::diff::{self, CaptureDiffReport, DiffAnchor, ReferenceCapture, ReferenceDecoder, ReferenceSummary, Reference};
 use crate::pipeline::{self, PipelineSpec, PipelineTraceReport};
 use crate::session::{EdgewiseSession, SegmentRuleMode};
+use crate::set;
 use crate::sim::{self, BusFormat, BusSpan, SimInspectResult, SimulationData, SimulationMeta, StateSpan};
 use crate::recording::{Group, Member, Recording};
 use crate::timeline::{self, join_channel, split_analog, split_channel, Part, Placement, Timeline, ANALOG_PER_DEVICE, MAX_DEVICES};
@@ -157,6 +158,12 @@ pub struct LoadedCapture {
     pub sim: Option<SimulationMeta>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub has_samplerate: Option<bool>,
+    /// Channel counts of the devices of a set, whose names follow each other in `names`.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub devices: Vec<usize>,
+    /// What couldn't be read, if the rest could.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub notice: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -233,6 +240,18 @@ fn device_names(names: &[String], device: usize, part: &timeline::Part) -> Vec<S
         })
         .collect()
 }
+
+/// Channel names of each device as one list indexed by channel number.
+fn by_channel_number(names: &[Vec<String>]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for (d, own) in names.iter().enumerate() {
+        out.resize(d * MAX_CHANNELS, String::new());
+        out.extend(own.iter().cloned());
+    }
+    out
+}
+
+const SET_NEEDS_APP: &str = "Captures from several devices open in the desktop app only";
 
 fn is_active(state: &AcqState) -> bool {
     matches!(state, AcqState::Starting | AcqState::Waiting | AcqState::Running)
@@ -977,6 +996,9 @@ impl Engine {
         if sim::is_sim_file(path) {
             return self.load_sim(path, None);
         }
+        if set::is_set_path(path) {
+            return self.load_set(path);
+        }
         self.stop();
         let (cap, names, session, has_samplerate) = if crate::formats::is_csv_path(path) {
             let (c, n) = crate::formats::load_csv(path)?;
@@ -1001,12 +1023,105 @@ impl Engine {
                 self.set_glitch_filter(s.glitch_filter);
             }
         }
-        Ok(LoadedCapture { names, session, sim: None, has_samplerate })
+        Ok(LoadedCapture { names, session, sim: None, has_samplerate, devices: Vec::new(), notice: None })
     }
 
     /// Load a `.sr`, `.csv`, `.fst`, `.vcd`, or `.ghw` capture from raw bytes (used by the web viewer).
     pub fn load_session_bytes(&self, bytes: &[u8], label: &str) -> Result<LoadedCapture, String> {
         self.load_session_bytes_with_rate(bytes, label, None)
+    }
+
+    /// Opens a capture from several devices, together with the files it names.
+    fn load_set(&self, path: &std::path::Path) -> Result<LoadedCapture, String> {
+        let loaded = set::load_set(path, MAX_PPM)?;
+        self.stop();
+        let rates: Vec<u64> = loaded.devices.iter().map(|d| d.capture.snapshot().meta.samplerate).collect();
+        let clock = clock_device(rates.iter().copied());
+        let counts: Vec<usize> = loaded.devices.iter().map(|d| d.channel_names.len()).collect();
+        let names: Vec<Vec<String>> = loaded.devices.iter().map(|d| d.channel_names.clone()).collect();
+        let mut problems = Vec::new();
+        let mut parts = Vec::new();
+        for d in loaded.devices {
+            let status = Status { state: if d.problem.is_some() { AcqState::Error } else { AcqState::Done }, ..Default::default() };
+            let mut part = Recorded::new(d.name, Arc::new(d.capture), Arc::new(Mutex::new(status)), d.alignment.ppm);
+            part.began = Arc::new(Mutex::new(Some(d.alignment.arrived_s)));
+            part.offset = d.alignment.offset_s.map(|s| s * rates[clock] as f64);
+            part.matched = d.alignment.matched;
+            if let Some(why) = d.problem {
+                problems.push(format!("{}: {why}", part.name));
+                part.status.lock().message = why;
+            }
+            parts.push(part);
+        }
+        self.replace_parts(parts);
+        let (t, lead) = self.timeline_and_lead();
+        let session = loaded.session.map(|mut s| {
+            // The axis starts elsewhere if the earliest device is missing.
+            s.shift(lead as i64 - loaded.lead.min(i64::MAX as u64) as i64);
+            let channels: Vec<usize> = counts.iter().enumerate().flat_map(|(d, n)| (0..*n).map(move |c| d * MAX_CHANNELS + c)).collect();
+            s.sanitize_channels(&channels, &by_channel_number(&names), Some(t.len()));
+            s
+        });
+        if let Some(n) = session.as_ref().map(|s| s.glitch_filter).filter(|&n| n > 1) {
+            self.set_glitch_filter(n);
+        }
+        Ok(LoadedCapture {
+            names: names.concat(),
+            session,
+            sim: None,
+            has_samplerate: None,
+            devices: counts,
+            notice: (!problems.is_empty()).then(|| problems.join(". ")),
+        })
+    }
+
+    /// Saves a capture from several devices: an index and one `.sr` file for each. `names` is
+    /// indexed by channel number. Returns the files written.
+    pub fn save_set(&self, path: &std::path::Path, names: &[String], session: Option<EdgewiseSession>) -> Result<Vec<std::path::PathBuf>, String> {
+        if self.recording() {
+            return Err("Wait until the capture has ended".into());
+        }
+        let (t, lead) = self.timeline_and_lead();
+        let alignment = {
+            let parts = self.parts.lock();
+            let clock = clock_device(t.parts.iter().map(|p| p.snap.meta.samplerate));
+            let zero = parts[clock].began.lock().unwrap_or(0.0);
+            parts
+                .iter()
+                .enumerate()
+                .map(|(i, p)| set::SetAlignment {
+                    arrived_s: p.began.lock().map_or(0.0, |b| b - zero),
+                    offset_s: p.offset.filter(|_| i != clock).map(|o| o / t.samplerate as f64),
+                    ppm: if i == clock { 0.0 } else { p.ppm },
+                    matched: p.matched.clone(),
+                })
+                .collect()
+        };
+        let own: Vec<Vec<String>> = t.parts.iter().enumerate().map(|(d, p)| device_names(names, d, p)).collect();
+        let session = session.map(|mut s| {
+            let channels: Vec<usize> =
+                own.iter().enumerate().flat_map(|(d, n)| (0..n.len()).map(move |c| d * MAX_CHANNELS + c)).collect();
+            s.trigger_sample = s.trigger_sample.or(t.trigger);
+            s.sanitize_channels(&channels, names, Some(t.len()));
+            s
+        });
+        set::save_set(path, &t, lead as u64, alignment, &own, session)
+    }
+
+    /// Names of the recorded devices; empty for a capture from a single one.
+    pub fn recorded_devices(&self) -> Vec<String> {
+        let parts = self.parts.lock();
+        if parts.len() > 1 { parts.iter().map(|p| p.name.clone()).collect() } else { Vec::new() }
+    }
+
+    /// Exports what is recorded as VCD, with all devices lined up. `names` is indexed by channel number.
+    pub fn export_vcd(&self, path: &std::path::Path, names: &[String]) -> Result<(), String> {
+        let t = self.timeline();
+        if let [only] = &t.parts[..] {
+            return crate::formats::export_vcd(&only.snap, names, path);
+        }
+        let own: Vec<Vec<String>> = t.parts.iter().enumerate().map(|(d, p)| device_names(names, d, p)).collect();
+        crate::formats::export_vcd_timeline(&t, &own, path)
     }
 
     /// Load a `.sr`, `.csv`, `.fst`, `.vcd`, or `.ghw` capture from raw bytes with an optional
@@ -1019,6 +1134,9 @@ impl Engine {
     ) -> Result<LoadedCapture, String> {
         if sim::is_sim_filename(label) {
             return self.load_sim_bytes(bytes, label, None);
+        }
+        if set::is_set_path(std::path::Path::new(label)) {
+            return Err(SET_NEEDS_APP.into());
         }
         self.stop();
         let (cap, names, session, has_samplerate) = if crate::formats::is_csv_filename(label) {
@@ -1044,7 +1162,7 @@ impl Engine {
                 self.set_glitch_filter(s.glitch_filter);
             }
         }
-        Ok(LoadedCapture { names, session, sim: None, has_samplerate })
+        Ok(LoadedCapture { names, session, sim: None, has_samplerate, devices: Vec::new(), notice: None })
     }
 
     // ---- simulation waveforms (wellen: FST, VCD, GHW) ----
@@ -1083,6 +1201,8 @@ impl Engine {
             session: None,
             sim: Some(sim_meta),
             has_samplerate: None,
+            devices: Vec::new(),
+            notice: None,
         })
     }
 
@@ -1109,6 +1229,8 @@ impl Engine {
             session: None,
             sim: Some(sim_meta),
             has_samplerate: None,
+            devices: Vec::new(),
+            notice: None,
         })
     }
 
@@ -1342,6 +1464,35 @@ impl Engine {
         path: &std::path::Path,
         selected_vars: Option<&[usize]>,
     ) -> Result<ReferenceSummary, String> {
+        let source_label = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .map(String::from)
+            .unwrap_or_else(|| path.display().to_string());
+        if set::is_set_path(path) {
+            let other = Engine::new();
+            let loaded = other.load_set(path)?;
+            let mut rest = &loaded.names[..];
+            let names: Vec<Vec<String>> = loaded
+                .devices
+                .iter()
+                .map(|&n| {
+                    let (own, after) = rest.split_at(n);
+                    rest = after;
+                    own.to_vec()
+                })
+                .collect();
+            let marker_a = loaded.session.as_ref().and_then(|s| s.markers.a).map(|m| m as u64);
+            other.pin_reference(marker_a, by_channel_number(&names))?;
+            let mut reference = other.reference.lock().take().ok_or("The set holds nothing to compare with")?;
+            for d in &mut reference.devices {
+                d.cap.source_label = source_label.clone();
+                d.cap.from_file = true;
+            }
+            let summary = reference.summary();
+            *self.reference.lock() = Some(reference);
+            return Ok(summary);
+        }
         let (cap, channels) = if sim::is_sim_file(path) {
             let loaded = sim::load_sim_file(path, selected_vars)?;
             (loaded.capture, loaded.channel_names)
@@ -1357,11 +1508,6 @@ impl Engine {
         if snap.meta.channels == 0 {
             return Err("Reference simulation contains 0 scalar channels to compare".into());
         }
-        let source_label = path
-            .file_name()
-            .and_then(|n| n.to_str())
-            .map(String::from)
-            .unwrap_or_else(|| path.display().to_string());
         let ref_cap = ReferenceCapture {
             capture: Arc::new(cap),
             samplerate: snap.meta.samplerate,
@@ -3054,5 +3200,131 @@ $enddefinitions $end\n\
         wait_done(&e, Duration::from_secs(5));
         let rep = e.compute_diff(DiffAnchor::FirstEdge, None, 1.0, vec![], false).unwrap();
         assert_eq!((rep.matched_channels.len(), rep.unmatched_ref_channels.len()), (8, 8));
+    }
+
+    struct TempFolder(PathBuf);
+    impl TempFolder {
+        fn new(name: &str) -> TempFolder {
+            let dir = std::env::temp_dir().join(format!("edgewise-set-{name}-{}", std::process::id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            TempFolder(dir)
+        }
+    }
+    impl Drop for TempFolder {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn a_set_reopens_unchanged_without_a_missing_file_and_as_reference() {
+        let dir = TempFolder::new("round");
+        let index = dir.0.join("bench.ewset");
+        let e = two_views();
+        let before = e.status();
+        let mut names = vec![String::new(); 72];
+        (names[0], names[65]) = ("TX".into(), "SCL".into());
+        let marker = before.lead + 1_000_000;
+        let session: EdgewiseSession = serde_json::from_value(serde_json::json!({
+            "channelOrder": [65, 0], "markers": { "a": marker, "b": null },
+            "decoders": [{ "id": 1, "name": "u", "color": "#ffffff", "config": { "kind": "uart", "channel": 64 } }]
+        }))
+        .unwrap();
+        let files = e.save_set(&index, &names, Some(session)).unwrap();
+        let on_disk: Vec<_> = files.iter().map(|f| f.file_name().unwrap().to_str().unwrap()).collect();
+        assert_eq!(on_disk, ["bench.ewset", "bench - Fast.sr", "bench - Slow.sr"]);
+        let text = std::fs::read_to_string(&index).unwrap();
+        assert!(!text.contains("demo") && !text.contains(dir.0.to_str().unwrap()), "{text}");
+
+        let back = Engine::new();
+        let loaded = back.load_with_session(&index).unwrap();
+        assert_eq!((loaded.devices.clone(), loaded.notice), (vec![8, 8], None));
+        assert_eq!((loaded.names[0].as_str(), loaded.names[9].as_str(), loaded.names[8].as_str()), ("TX", "SCL", "D0"));
+        let s = loaded.session.unwrap();
+        assert_eq!((s.channels.len(), &s.channel_order[..3], s.channels[9].index), (16, &[65, 0, 1][..], 65));
+        assert_eq!((s.markers.a, s.decoders.len()), (Some(marker as f64), 1));
+        let after = back.status();
+        assert_eq!((after.samples, after.lead, after.samplerate, after.state), (before.samples, before.lead, before.samplerate, AcqState::Done));
+        for (a, b) in after.devices.iter().zip(&before.devices) {
+            assert_eq!((&a.name, a.samples, a.samplerate, a.ppm, a.aligned, a.matched), (&b.name, b.samples, b.samplerate, b.ppm, b.aligned, b.matched));
+            assert!((a.offset - b.offset).abs() < 1e-6 && a.clock == b.clock);
+        }
+        let (t0, t1) = (e.timeline(), back.timeline());
+        for ch in [0, 7, 64, 71] {
+            let edges = |t: &Timeline| std::iter::successors(t.next_change(ch, 0), |&p| t.next_change(ch, p)).take(500).collect::<Vec<_>>();
+            assert_eq!(edges(&t0), edges(&t1));
+        }
+        assert_eq!(back.analog_value_at(17, marker), e.analog_value_at(17, marker));
+        // Taking back the alignment still leads to where the samples arrived.
+        e.reset_device_alignment(1).unwrap();
+        back.reset_device_alignment(1).unwrap();
+        assert!((e.status().devices[1].offset - back.status().devices[1].offset).abs() < 1e-3);
+
+        // As a reference for the same capture there is nothing to report.
+        let sum = back.load_reference_file(&index).unwrap();
+        assert_eq!((sum.channels.len(), sum.source_label.as_str(), sum.from_file), (16, "bench.ewset", true));
+        back.load_with_session(&index).unwrap();
+        let rep = back.compute_diff(DiffAnchor::FirstEdge, None, 1.0, names.clone(), false).unwrap();
+        assert_eq!((rep.matched_channels.len(), rep.total_divergences), (16, 0));
+
+        // Without the file of one device, the other keeps its channels and its place in time.
+        std::fs::remove_file(&files[1]).unwrap();
+        let loaded = back.load_with_session(&index).unwrap();
+        assert!(loaded.notice.unwrap().contains("Fast: the file \"bench - Fast.sr\" is missing"));
+        let st = back.status();
+        assert_eq!((&st.state, st.devices[0].samples, st.devices[1].samples), (&AcqState::Done, 0, before.devices[1].samples));
+        let at = loaded.session.unwrap().markers.a.unwrap();
+        let slow = |st: &Status, pos: f64| (pos - st.devices[1].start) / st.devices[1].step;
+        assert!((slow(&st, at) - slow(&before, marker as f64)).abs() < 1.0);
+
+        std::fs::remove_file(&files[2]).unwrap();
+        let err = back.load_with_session(&index).unwrap_err();
+        assert!(err.contains("bench - Fast.sr") && err.contains("bench - Slow.sr"));
+        assert_eq!(back.status().devices.len(), 2, "a set that can't be opened leaves the capture alone");
+    }
+
+    #[test]
+    fn a_tampered_index_is_refused() {
+        let dir = TempFolder::new("bad");
+        let index = dir.0.join("x.ewset");
+        let e = Engine::new();
+        let open = |text: &str| {
+            std::fs::write(&index, text).unwrap();
+            e.load_with_session(&index).unwrap_err()
+        };
+        let dev = |file: &str| format!(r#"{{"name":"a","file":"{file}","samplerate":0,"channels":9999}}"#);
+        assert!(open("{").contains("not a set"));
+        assert!(open(r#"{"version":2,"devices":[]}"#).contains("newer version"));
+        assert!(open(r#"{"version":1,"devices":[]}"#).contains("1 to 4"));
+        assert!(open(&format!(r#"{{"version":1,"devices":[{}]}}"#, [dev("a.sr"), dev("a.sr"), dev("a.sr"), dev("a.sr"), dev("a.sr")].join(","))).contains("found 5"));
+        assert!(open(&format!(r#"{{"version":1,"devices":[{}]}}"#, dev("../a.sr"))).contains("same folder"));
+        assert!(open(&format!(r#"{{"version":1,"devices":[{}]}}"#, dev("a.sr"))).contains("missing"));
+    }
+
+    #[test]
+    fn vcd_export_lines_up_all_devices() {
+        let dir = TempFolder::new("vcd");
+        let path = dir.0.join("both.vcd");
+        let e = two_views();
+        e.export_vcd(&path, &vec![String::new(); 72]).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("$scope module Fast $end") && text.contains("$scope module Slow $end"));
+        let times: Vec<u64> = text.lines().filter_map(|l| l.strip_prefix('#')?.parse().ok()).collect();
+        assert!(times.windows(2).all(|w| w[0] < w[1]));
+        assert_eq!(*times.last().unwrap(), e.status().samples * 50_000);
+
+        // Read back, the edges are where the time axis has them.
+        let back = Engine::new();
+        assert_eq!(back.load(&path).unwrap().len(), 16);
+        let (t, b) = (e.timeline(), back.timeline());
+        assert_eq!(b.samplerate, t.samplerate);
+        for (ch, read) in [(5u8, 5u8), (69, 13)] {
+            let edges = |t: &Timeline, ch: u8| {
+                std::iter::successors(t.next_change(ch, 400_000), |&p| t.next_change(ch, p)).take_while(|&p| p < 2_800_000).collect::<Vec<_>>()
+            };
+            let found = edges(&t, ch);
+            assert!(found.len() > 10);
+            assert_eq!(edges(&b, read), found);
+        }
     }
 }

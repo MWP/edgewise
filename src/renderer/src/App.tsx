@@ -317,7 +317,7 @@ export function App() {
             <div className="file-drop-sub">
               {bridge.readOnly
                 ? '.sr, .csv, .fst, .vcd, or .ghw — 100% local in your browser, nothing is uploaded'
-                : '.sr, .csv, .fst, .vcd, or .ghw'}
+                : '.sr, .ewset, .csv, .fst, .vcd, or .ghw'}
             </div>
           </div>
         </div>

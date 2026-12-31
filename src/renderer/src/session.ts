@@ -1,4 +1,5 @@
 import { DECODER_DEFAULTS, decoderChannels } from './actions'
+import { channelIndexes, DEVICE_CHANNELS, hasChannel } from './devices'
 import { colorForBadge, nextMarkerBadge } from './markers'
 import { DECODER_COLORS, makeChannels, PALETTE, type State } from './store'
 import type {
@@ -118,22 +119,27 @@ export function buildSessionFromState(
 /**
  * Restores channel names, colors, visibility, triggers, and custom display order
  * from an `EdgewiseSession`, falling back to probe names from sigrok `metadata`.
+ * `counts` holds the channel count of each device whose names are in `probeNames`.
  */
-export function restoreSessionChannels(probeNames: string[], session: EdgewiseSession): Channel[] {
-  const n = probeNames.length
-  const defaults = makeChannels(n, probeNames)
+export function restoreSessionChannels(
+  probeNames: string[],
+  session: EdgewiseSession,
+  counts: number[] = [probeNames.length]
+): Channel[] {
+  const known = new Set(channelIndexes(counts))
+  const defaults = makeChannels(counts, probeNames)
   const byIdx = new Map<number, SessionChannel>()
   for (const ch of session.channels ?? []) {
-    if (Number.isInteger(ch.index) && ch.index >= 0 && ch.index < n && !byIdx.has(ch.index)) {
+    if (known.has(ch.index) && !byIdx.has(ch.index)) {
       byIdx.set(ch.index, ch)
     }
   }
 
   const list: Channel[] = defaults.map((def, i) => {
-    const saved = byIdx.get(i)
+    const saved = byIdx.get(def.index)
     if (!saved) return def
     return {
-      index: i,
+      index: def.index,
       name: typeof saved.name === 'string' && saved.name.trim() ? saved.name : def.name,
       color: validColor(saved.color, PALETTE[i % PALETTE.length]),
       visible: typeof saved.visible === 'boolean' ? saved.visible : true,
@@ -144,9 +150,10 @@ export function restoreSessionChannels(probeNames: string[], session: EdgewiseSe
   const seen = new Set<number>()
   const ordered: Channel[] = []
   for (const idx of session.channelOrder ?? []) {
-    if (Number.isInteger(idx) && idx >= 0 && idx < n && !seen.has(idx)) {
+    const ch = seen.has(idx) ? undefined : list.find((c) => c.index === idx)
+    if (ch) {
       seen.add(idx)
-      ordered.push(list[idx])
+      ordered.push(ch)
     }
   }
   for (const ch of list) {
@@ -157,8 +164,14 @@ export function restoreSessionChannels(probeNames: string[], session: EdgewiseSe
 
 const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v)
 
+/** Channel count of a capture, or of each of its devices. */
+type ChannelCounts = number | number[]
+
+const isRecorded = (ch: number, counts: ChannelCounts) =>
+  Number.isInteger(ch) && ch >= 0 && hasChannel(typeof counts === 'number' ? [Math.min(counts, DEVICE_CHANNELS)] : counts, ch)
+
 /** Validates a saved decoder configuration against known native & sigrok decoder schemas and channel count. */
-export function parseSessionDecoder(raw: SessionDecoder, channelCount: number, idx: number): SessionDecoder | null {
+export function parseSessionDecoder(raw: SessionDecoder, channelCount: ChannelCounts, idx: number): SessionDecoder | null {
   if (!isObj(raw) || !isObj(raw.config)) return null
   const rawCfg = raw.config as unknown as Record<string, unknown>
   const kind = rawCfg.kind
@@ -169,7 +182,7 @@ export function parseSessionDecoder(raw: SessionDecoder, channelCount: number, i
     if (isObj(rawCfg.channels)) {
       for (const [k, val] of Object.entries(rawCfg.channels)) {
         if (val === null) channels[k] = null
-        else if (typeof val === 'number' && Number.isInteger(val) && val >= 0 && val < channelCount) {
+        else if (typeof val === 'number' && isRecorded(val, channelCount)) {
           channels[k] = val
         }
       }
@@ -225,7 +238,7 @@ export function parseSessionDecoder(raw: SessionDecoder, channelCount: number, i
     if (ok) config[k] = val as string | number | boolean | null
   }
   const typedConfig = config as DecoderConfig
-  if (!decoderChannels(typedConfig).every((ch) => ch >= 0 && ch < channelCount)) return null
+  if (!decoderChannels(typedConfig).every((ch) => isRecorded(ch, channelCount))) return null
   return {
     id: typeof raw.id === 'number' && Number.isInteger(raw.id) ? raw.id : idx + 1,
     name: typeof raw.name === 'string' && raw.name.trim() ? raw.name.trim() : '',
@@ -290,13 +303,12 @@ export function remapSegmentRules(rules: SegmentRule[] | undefined, decoderIdMap
   return out
 }
 
-export function filterTimingContracts(rules: TimingContractRule[] | undefined, channelCount: number): TimingContractRule[] {
+export function filterTimingContracts(rules: TimingContractRule[] | undefined, channelCount: ChannelCounts): TimingContractRule[] {
   const out: TimingContractRule[] = []
   for (const r of rules ?? []) {
     if (!r || typeof r.id !== 'string' || !r.id.trim()) continue
-    if (r.sourceCh < 0 || r.sourceCh >= channelCount || r.targetCh < 0 || r.targetCh >= channelCount) continue
-    const qualifierCh =
-      r.qualifierCh !== null && r.qualifierCh >= 0 && r.qualifierCh < channelCount ? r.qualifierCh : null
+    if (!isRecorded(r.sourceCh, channelCount) || !isRecorded(r.targetCh, channelCount)) continue
+    const qualifierCh = r.qualifierCh !== null && isRecorded(r.qualifierCh, channelCount) ? r.qualifierCh : null
     out.push({ ...r, qualifierCh })
   }
   return out
@@ -306,7 +318,7 @@ export function remapPipelineSpecs(
   specs: PipelineSpec[] | undefined,
   activeSpecId: string | null | undefined,
   decoderIdMap: Map<number, number>,
-  channelCount: number
+  channelCount: ChannelCounts
 ): { specs: PipelineSpec[]; activeSpecId: string | null } {
   const restored: PipelineSpec[] = []
   for (const sp of specs ?? []) {
@@ -335,7 +347,7 @@ export function remapPipelineSpecs(
         }
         stages.push({ ...st, kind: { ...st.kind, decoderId: mapped } })
       } else if (st.kind.kind === 'gpioEdge') {
-        if (st.kind.channel < 0 || st.kind.channel >= channelCount) {
+        if (!isRecorded(st.kind.channel, channelCount)) {
           valid = false
           break
         }

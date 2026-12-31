@@ -46,7 +46,7 @@ interface Bridge {
   registerDroppedFile?: (file: File) => Promise<string>
   call: (method: string, ...args: unknown[]) => Promise<any>
   openDialog: () => Promise<string | null>
-  saveDialog: (kind: 'sr' | 'vcd' | 'csv' | 'json') => Promise<string | null>
+  saveDialog: (kind: 'sr' | 'ewset' | 'vcd' | 'csv' | 'json') => Promise<string | null>
   copyText: (text: string) => Promise<void>
   openFirmwareFolder: () => Promise<void>
   chooseFirmware: (file: string) => Promise<boolean>
@@ -271,5 +271,8 @@ export const engine = {
     call('busValueAt', busId, sample, format),
   save: (path: string, names: string[], session?: EdgewiseSession | null): Promise<void> =>
     call('save', path, names, session ?? null),
+  /** Saves a capture from several devices as one file each and an index. */
+  saveSet: (path: string, names: string[], session?: EdgewiseSession | null): Promise<void> =>
+    call('saveSet', path, names, session ?? null),
   exportVcd: (path: string, names: string[]): Promise<void> => call('exportVcd', path, names)
 }
