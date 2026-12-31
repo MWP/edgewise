@@ -80,6 +80,10 @@ pub trait Driver: Send {
     fn set_voltage_threshold(&mut self, _volts: f64) {}
     /// Optional sample count limit hint for single-shot buffered analyzers (0 = device max / until stopped).
     fn set_sample_limit(&mut self, _limit: u64) {}
+    /// True for a device that fills its own memory first and sends the samples afterwards.
+    fn is_buffered(&self) -> bool {
+        false
+    }
     /// Stream samples into `sink` until it returns false or `stop` is set.
     fn acquire(
         &mut self,
@@ -204,7 +208,7 @@ pub fn list(fw_dirs: &[PathBuf], sigrok: &[sigrok::SigrokDevice]) -> Vec<DeviceI
     v.extend(pico::scan());
     v.extend(sump::scan());
     v.extend(sigrok.iter().map(|d| d.info.clone()));
-    v.push(demo::info());
+    v.extend(demo::infos());
     v
 }
 
@@ -215,8 +219,8 @@ pub fn list_demo_only() -> Vec<DeviceInfo> {
 
 #[cfg(feature = "hardware")]
 pub fn open(id: &str, fw_dirs: &[PathBuf], sigrok: &[sigrok::SigrokDevice]) -> Result<Box<dyn Driver>, String> {
-    if id == demo::ID {
-        return Ok(Box::new(demo::Demo));
+    if let Some(d) = demo::open(id) {
+        return Ok(d);
     }
     if id.starts_with("fx2:") {
         return Ok(Box::new(fx2lafw::Fx2::new(id, fw_dirs.to_vec())?));
@@ -242,8 +246,8 @@ pub fn open(id: &str, fw_dirs: &[PathBuf], sigrok: &[sigrok::SigrokDevice]) -> R
 
 #[cfg(not(feature = "hardware"))]
 pub fn open_demo_only(id: &str) -> Result<Box<dyn Driver>, String> {
-    if id == demo::ID {
-        return Ok(Box::new(demo::Demo));
+    if let Some(d) = demo::open(id) {
+        return Ok(d);
     }
     Err(format!("Device {id} is not available in the read-only web viewer"))
 }

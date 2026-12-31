@@ -12,6 +12,8 @@ pub mod engine;
 pub mod formats;
 mod fst_check;
 pub mod pipeline;
+mod recording;
 pub mod session;
 pub mod sim;
+pub mod timeline;
 pub mod trigger;

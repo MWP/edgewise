@@ -10,6 +10,7 @@
 - **Long captures**: The app no longer crashes when a capture reaches about 8 GB. A capture that would use up the computer's memory now stops and keeps what it recorded.
 - **Channel list menu**: Right-click the channel list to fit all channels to the window height (Auto-layout), give all or similar channels the same height, or put all analog channels on the same voltage scale.
 - **Analog stats**: The Inspector's Stats tab now shows minimum, maximum, peak-to-peak, mean, RMS, AC RMS, frequency, period and duty cycle for analog channels, for the whole capture or between two markers.
+- **Several devices at once** (engine): Two to four devices can record together, each at its own sample rate, on one time axis. A second demo device shows the same signals with its own clock.
 
 ## v1.0.0-beta.11 — Native OLS/SUMP Serial Driver & Smooth Serial Device Discovery
 

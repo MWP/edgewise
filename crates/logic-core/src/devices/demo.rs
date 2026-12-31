@@ -32,6 +32,132 @@ pub fn info() -> DeviceInfo {
 
 pub struct Demo;
 
+/// A second device watching the same signals with its own clock, for captures from several devices.
+pub const SECOND_ID: &str = "demo-2";
+/// How far into the signals the second device starts.
+pub const SECOND_LATE_S: f64 = 0.0037;
+/// How much slower the second device's clock runs.
+pub const SECOND_PPM: f64 = 50.0;
+
+/// Only listed with `EDGEWISE_TEST_DEVICES` set: one with a small memory, one that fails.
+pub const SHORT_ID: &str = "demo-short";
+pub const FAILING_ID: &str = "demo-failing";
+const SHORT_SAMPLES: u64 = 50_000;
+
+pub fn is_demo(id: &str) -> bool {
+    id == ID || id.starts_with("demo-")
+}
+
+fn second_info() -> DeviceInfo {
+    DeviceInfo {
+        id: SECOND_ID.into(),
+        name: "Demo device 2".into(),
+        samplerates: vec![1_000_000, 2_000_000, 4_000_000, 5_000_000, 10_000_000, 20_000_000, 50_000_000],
+        default_samplerate: 5_000_000,
+        note: Some("The same signals, with its own clock".into()),
+        ..info()
+    }
+}
+
+pub fn infos() -> Vec<DeviceInfo> {
+    let mut v = vec![info(), second_info()];
+    if std::env::var_os("EDGEWISE_TEST_DEVICES").is_some() {
+        let test = |id: &str, name: &str, max| DeviceInfo { id: id.into(), name: name.into(), max_samples: max, note: None, ..second_info() };
+        v.push(test(SHORT_ID, "Short demo", Some(SHORT_SAMPLES)));
+        v.push(test(FAILING_ID, "Failing demo", None));
+    }
+    v
+}
+
+pub fn open(id: &str) -> Option<Box<dyn Driver>> {
+    Some(match id {
+        ID => Box::new(Demo),
+        SECOND_ID => Box::new(SecondDemo::default()),
+        SHORT_ID => Box::new(SecondDemo { memory: Some(SHORT_SAMPLES), ..Default::default() }),
+        FAILING_ID => Box::new(SecondDemo { fails_after: Some(0.3), ..Default::default() }),
+        _ => return None,
+    })
+}
+
+#[derive(Default)]
+struct SecondDemo {
+    /// Fills this many samples first and sends them afterwards.
+    memory: Option<u64>,
+    fails_after: Option<f64>,
+    limit: u64,
+}
+
+impl SecondDemo {
+    /// Rate of the signal tables: enough for every rate offered.
+    const TABLE_RATE: u64 = 100_000_000;
+}
+
+impl Driver for SecondDemo {
+    fn channels(&self) -> usize {
+        8
+    }
+
+    fn analog_channels(&self) -> Vec<String> {
+        Demo.analog_channels()
+    }
+
+    fn is_buffered(&self) -> bool {
+        self.memory.is_some()
+    }
+
+    fn set_sample_limit(&mut self, limit: u64) {
+        self.limit = limit;
+    }
+
+    fn acquire(&mut self, rate: u64, sink: &mut dyn FnMut(&[u8]) -> bool, stop: &AtomicBool, progress: &dyn Fn(&str)) -> Result<(), String> {
+        self.acquire_mixed(rate, sink, &mut |_, _| {}, stop, progress)
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn acquire_mixed(&mut self, _: u64, _: &mut dyn FnMut(&[u8]) -> bool, _: &mut dyn FnMut(usize, &[f32]), _: &AtomicBool, _: &dyn Fn(&str)) -> Result<(), String> {
+        Err("Not available in the web viewer".into())
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn acquire_mixed(
+        &mut self,
+        rate: u64,
+        sink: &mut dyn FnMut(&[u8]) -> bool,
+        analog_sink: &mut dyn FnMut(usize, &[f32]),
+        stop: &AtomicBool,
+        _progress: &dyn Fn(&str),
+    ) -> Result<(), String> {
+        let digital = pattern(Self::TABLE_RATE);
+        let analog = analog_pattern(Self::TABLE_RATE);
+        let total = self.memory.map(|m| if self.limit == 0 { m } else { self.limit.min(m) });
+        let chunk = total.unwrap_or((rate / 100).max(1));
+        // Table entries per sample: a slow clock leaves more time between samples.
+        let step = Self::TABLE_RATE as f64 / rate as f64 * (1.0 + SECOND_PPM / 1e6);
+        let late = SECOND_LATE_S * Self::TABLE_RATE as f64;
+        let t0 = Instant::now();
+        let mut sent = 0u64;
+        while !stop.load(Ordering::Relaxed) {
+            let at: Vec<usize> = (sent..sent + chunk).map(|n| (late + n as f64 * step) as u64 as usize % digital.len()).collect();
+            sent += chunk;
+            let due = Duration::from_secs_f64(sent as f64 / rate as f64);
+            // A device with a memory sends nothing until it is full.
+            while let Some(wait) = due.checked_sub(t0.elapsed()).filter(|_| !stop.load(Ordering::Relaxed)) {
+                std::thread::sleep(wait.min(Duration::from_millis(50)));
+            }
+            for (ch, table) in analog.iter().enumerate() {
+                analog_sink(ch, &at.iter().map(|&i| table[i]).collect::<Vec<_>>());
+            }
+            if !sink(&at.iter().map(|&i| digital[i]).collect::<Vec<_>>()) || total.is_some() {
+                break;
+            }
+            if self.fails_after.is_some_and(|s| due.as_secs_f64() >= s) {
+                return Err("The demo device was unplugged".into());
+            }
+        }
+        Ok(())
+    }
+}
+
 /// Level changes per channel: (time in seconds, new level).
 struct Wave {
     edges: [Vec<(f64, bool)>; 8],

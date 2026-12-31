@@ -6,11 +6,11 @@ Discovers the capture sources available to Edgewise and describes each one's cha
 ## Requirements
 
 ### Requirement: Device listing
-The system SHALL list connected native boards (FX2, Saleae, Sipeed SLogic, Raspberry Pi Pico, dedicated OLS, and paired/connected SUMP serial analyzers), then sigrok devices, then the built-in demo device. Each entry SHALL report id, name, driver, channels, sample rates, default sample rate, and optional note; serial SUMP devices SHALL also report `maxSamples`, `portName`, `baudRate`, and optional USB identity (`vid`, `pid`, `serialNumber`, `paired`).
+The system SHALL list connected native boards (FX2, Saleae, Sipeed SLogic, Raspberry Pi Pico, dedicated OLS, and paired/connected SUMP serial analyzers), then sigrok devices, then the two built-in demo devices. Each entry SHALL report id, name, driver, channels, sample rates, default sample rate, and optional note; serial SUMP devices SHALL also report `maxSamples`, `portName`, `baudRate`, and optional USB identity (`vid`, `pid`, `serialNumber`, `paired`).
 
 #### Scenario: No hardware connected
 - **WHEN** devices are listed, no supported USB board is connected, and the sigrok scan found nothing or `sigrok-cli` is not installed
-- **THEN** the list contains only the demo device
+- **THEN** the list contains only the two demo devices, the main one first
 
 #### Scenario: Board connected
 - **WHEN** a supported FX2 board is connected
@@ -30,6 +30,13 @@ The system SHALL provide an 8-channel demo device that streams a repeating 20 ms
 #### Scenario: Demo streams in real time
 - **WHEN** a capture runs on the demo device
 - **THEN** samples arrive at the selected sample rate in wall-clock time, in blocks of about 10 ms
+
+### Requirement: Second demo device
+The system SHALL provide a second 8-channel demo device that watches the same signals with its own clock, so that captures from several devices can be tried without hardware. It SHALL start 3.7 ms into the pattern, its clock SHALL run 50 parts per million slow, and its sample rates SHALL be 1, 2, 4, 5, 10, 20 and 50 MHz, with 5 MHz as the default. It SHALL never be chosen automatically.
+
+#### Scenario: Both demo devices together
+- **WHEN** both demo devices are recorded together
+- **THEN** both show the same signals, shifted against each other and slowly drifting apart
 
 ### Requirement: Supported FX2 boards
 The system SHALL recognise these boards by USB vendor and product id: Saleae Logic clone (0925:3881), Cypress FX2 (04b4:8613), sigrok FX2 LA 8ch (1d50:608c) and 16ch (1d50:608d), and CWAV USBee AX (08a9:0014), DX (08a9:0015), SX (08a9:0009) and ZX (08a9:0005). DX and the 16ch LA SHALL report 16 channels; the others SHALL report 8. FX2 boards SHALL offer sample rates from 20 kHz to 24 MHz (20k, 25k, 50k, 100k, 200k, 250k, 500k, 1M, 2M, 3M, 4M, 6M, 8M, 12M, 16M, 24M), defaulting to 24 MHz.

@@ -1890,6 +1890,10 @@ impl Driver for SumpDriver {
         self.identity.channels
     }
 
+    fn is_buffered(&self) -> bool {
+        true
+    }
+
     fn set_sample_limit(&mut self, limit: u64) {
         self.sample_limit = limit;
     }

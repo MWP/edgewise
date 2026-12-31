@@ -5,7 +5,7 @@
 use crate::analog::AnalogChannelMeta;
 use crate::analyze::{self, AnalogStats, Anomaly, AutoDetectResult, ChannelStats};
 use crate::bursts::{self, SegmentDetail, SegmentPage};
-use crate::capture::{channel_mask, unitsize_for_channels, Capture, Snapshot, MAX_CHANNELS};
+use crate::capture::{channel_mask, Capture, Snapshot, MAX_CHANNELS};
 use crate::contracts::{self, TimingContractResult, TimingContractRule};
 use crate::decoders::{self, Annotation, DecoderConfig, FilteredPage, ProtocolFrame, TerminalLine};
 use crate::devices;
@@ -17,7 +17,9 @@ use crate::diff::{
 use crate::pipeline::{self, PipelineSpec, PipelineTraceReport};
 use crate::session::{EdgewiseSession, SegmentRuleMode};
 use crate::sim::{self, BusFormat, BusSpan, SimInspectResult, SimulationData, SimulationMeta, StateSpan};
-use crate::trigger::{pretrigger_samples, Feeder, PulseTrigger, TriggerTerm};
+use crate::recording::{Group, Member, Recording};
+use crate::timeline::{self, Part, Placement, Timeline, ANALOG_PER_DEVICE, MAX_DEVICES};
+use crate::trigger::{PulseTrigger, TriggerTerm};
 use parking_lot::{Mutex, RwLock};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -47,6 +49,33 @@ pub struct StartOptions {
     /// Optional input logic threshold in volts (for hardware with programmable DACs such as SLogic16U3).
     #[serde(default)]
     pub voltage_threshold: Option<f64>,
+    /// Two or more devices to record together. Each brings its own settings, so the
+    /// single-device ones above are ignored except for the pre-trigger share and time.
+    #[serde(default)]
+    pub devices: Vec<DeviceStart>,
+}
+
+/// One of several devices to record together.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeviceStart {
+    pub device_id: String,
+    /// Short name shown with its channels.
+    pub name: String,
+    pub samplerate: u64,
+    /// 0 = run until stopped.
+    #[serde(default)]
+    pub sample_limit: u64,
+    /// Terms use the device's own channel numbers.
+    #[serde(default)]
+    pub trigger: Vec<TriggerTerm>,
+    #[serde(default)]
+    pub pulse_trigger: Option<PulseTrigger>,
+    #[serde(default)]
+    pub voltage_threshold: Option<f64>,
+    /// Known clock error against the fastest device, in parts per million.
+    #[serde(default)]
+    pub ppm: f64,
 }
 
 fn default_pre() -> f64 {
@@ -85,6 +114,38 @@ pub struct Status {
     pub glitch_filter: u64,
     /// Synchronized analog channels attached to the active capture.
     pub analog_channels: Vec<AnalogChannelMeta>,
+    /// Each device of a capture from several devices; empty for a single one.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub devices: Vec<DeviceStatus>,
+    /// Axis position of the clock device's first sample: how much earlier another one began.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub lead: u64,
+}
+
+fn is_zero(v: &u64) -> bool {
+    *v == 0
+}
+
+/// One device of a capture from several devices.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeviceStatus {
+    pub name: String,
+    pub state: AcqState,
+    pub message: String,
+    pub samples: u64,
+    pub samplerate: u64,
+    pub channels: usize,
+    /// True for the device whose clock the time axis follows.
+    pub clock: bool,
+    /// Samples of the axis from the clock device's first sample to this device's first one.
+    pub offset: f64,
+    pub ppm: f64,
+    /// Sample `n` is at axis position `start + n * step`.
+    pub start: f64,
+    pub step: f64,
+    /// False while the offset only comes from when the samples arrived.
+    pub aligned: bool,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -132,8 +193,58 @@ pub struct DecoderFrames {
 
 #[cfg(not(target_arch = "wasm32"))]
 struct Acquisition {
-    stop: Arc<AtomicBool>,
-    thread: JoinHandle<()>,
+    /// Stop flag and thread of each device.
+    runs: Vec<(Arc<AtomicBool>, JoinHandle<()>)>,
+}
+
+/// One device's recording, or the only capture there is.
+struct Recorded {
+    name: String,
+    raw: Arc<Capture>,
+    /// `raw`, or a glitch-filtered copy of it.
+    capture: Arc<Capture>,
+    status: Arc<Mutex<Status>>,
+    /// When the first sample arrived, on the computer's clock in seconds.
+    began: Arc<Mutex<Option<f64>>>,
+    /// Offset set by the user, in samples of the clock device; replaces the one from `began`.
+    offset: Option<f64>,
+    ppm: f64,
+}
+
+impl Recorded {
+    fn new(name: String, capture: Arc<Capture>, status: Arc<Mutex<Status>>, ppm: f64) -> Recorded {
+        Recorded { name, raw: capture.clone(), capture, status, began: Arc::default(), offset: None, ppm }
+    }
+}
+
+fn is_active(state: &AcqState) -> bool {
+    matches!(state, AcqState::Starting | AcqState::Waiting | AcqState::Running)
+}
+
+/// The fastest device; the first of them if several are equally fast.
+fn clock_device(rates: impl Iterator<Item = u64>) -> usize {
+    rates.enumerate().fold((0, 0), |best, (i, r)| if r > best.1 { (i, r) } else { best }).0
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Acquisition {
+    fn stop(self) {
+        self.runs.iter().for_each(|(stop, _)| stop.store(true, Ordering::Relaxed));
+        for (_, thread) in self.runs {
+            let _ = thread.join();
+        }
+    }
+}
+
+/// An empty capture for a device's channels, and how many digital ones it has.
+fn new_capture(driver: &dyn devices::Driver, samplerate: u64) -> (Arc<Capture>, usize) {
+    let channels = driver.channels();
+    let cap = Arc::new(Capture::new(samplerate, channels));
+    let analog = driver.analog_channels();
+    if !analog.is_empty() {
+        cap.set_analog_channels(analog, "V");
+    }
+    (cap, channels)
 }
 
 enum DecoderSource {
@@ -187,8 +298,8 @@ pub struct Engine {
     /// Result of the last rescan, reused by every listing.
     #[cfg(feature = "hardware")]
     sigrok_devices: Mutex<Vec<sigrok::SigrokDevice>>,
-    raw_capture: Mutex<Arc<Capture>>,
-    capture: Mutex<Arc<Capture>>,
+    /// Never empty; more than one after recording from several devices.
+    parts: Mutex<Vec<Recorded>>,
     glitch_filter_samples: AtomicU64,
     capture_id: AtomicU64,
     #[cfg(not(target_arch = "wasm32"))]
@@ -210,6 +321,7 @@ impl Default for Engine {
 impl Engine {
     pub fn new() -> Engine {
         let initial = Arc::new(Capture::new(1_000_000, 8));
+        let status = Arc::new(Mutex::new(Status::default()));
         Engine {
             fw_dirs: Mutex::new(Vec::new()),
             #[cfg(feature = "hardware")]
@@ -218,13 +330,12 @@ impl Engine {
             sigrok_cli: Mutex::new(None),
             #[cfg(feature = "hardware")]
             sigrok_devices: Mutex::new(Vec::new()),
-            raw_capture: Mutex::new(initial.clone()),
-            capture: Mutex::new(initial),
+            parts: Mutex::new(vec![Recorded::new(String::new(), initial, status.clone(), 0.0)]),
             glitch_filter_samples: AtomicU64::new(0),
             capture_id: AtomicU64::new(0),
             #[cfg(not(target_arch = "wasm32"))]
             acq: Mutex::new(None),
-            status: Arc::new(Mutex::new(Status::default())),
+            status,
             decoders: Mutex::new(HashMap::new()),
             next_decoder: AtomicU64::new(1),
             decode_gen: Arc::new(AtomicU64::new(0)),
@@ -326,8 +437,59 @@ impl Engine {
         devices::sump::list_paired_serial_issues()
     }
 
+    /// The only device's recording, or the first one's.
     pub fn snapshot(&self) -> Snapshot {
-        self.capture.lock().snapshot()
+        self.parts.lock()[0].capture.snapshot()
+    }
+
+    /// Everything recorded, on one time axis.
+    pub fn timeline(&self) -> Timeline {
+        self.timeline_and_lead().0
+    }
+
+    fn timeline_and_lead(&self) -> (Timeline, f64) {
+        let parts = self.parts.lock();
+        if let [only] = &parts[..] {
+            return (Timeline::single(only.capture.snapshot()), 0.0);
+        }
+        let snaps: Vec<Snapshot> = parts.iter().map(|p| p.capture.snapshot()).collect();
+        let clock = clock_device(snaps.iter().map(|s| s.meta.samplerate));
+        let rate = snaps[clock].meta.samplerate;
+        let offsets = self.offsets(&parts, clock, rate);
+        // Whole samples, so that the clock device's own samples keep whole positions.
+        let lead = offsets.iter().zip(&snaps).filter(|(_, s)| s.len > 0).fold(0.0f64, |l, (o, _)| l.max(-o)).ceil();
+        let parts: Vec<Part> = parts
+            .iter()
+            .zip(snaps)
+            .zip(offsets)
+            .enumerate()
+            .map(|(i, ((p, snap), offset))| Part {
+                name: p.name.clone(),
+                at: Placement::new(offset + lead, rate, snap.meta.samplerate, if i == clock { 0.0 } else { p.ppm }),
+                snap,
+            })
+            .collect();
+        let trigger = parts.iter().filter_map(|p| p.snap.meta.trigger.map(|t| p.at.to_axis(t))).min();
+        (Timeline { parts, samplerate: rate, trigger }, lead)
+    }
+
+    fn offsets(&self, parts: &[Recorded], clock: usize, rate: u64) -> Vec<f64> {
+        let zero = *parts[clock].began.lock();
+        parts
+            .iter()
+            .enumerate()
+            .map(|(i, p)| match (p.offset, *p.began.lock(), zero) {
+                _ if i == clock => 0.0,
+                (Some(o), ..) => o,
+                (None, Some(b), Some(z)) => (b - z) * rate as f64,
+                _ => 0.0,
+            })
+            .collect()
+    }
+
+    /// True while any device is starting, waiting for a trigger or recording.
+    fn recording(&self) -> bool {
+        self.parts.lock().iter().any(|p| is_active(&p.status.lock().state))
     }
 
     fn replace_capture(&self, cap: Arc<Capture>) {
@@ -335,29 +497,37 @@ impl Engine {
     }
 
     fn replace_capture_with_sim(&self, cap: Arc<Capture>, sim: Option<Arc<SimulationData>>) {
-        *self.raw_capture.lock() = cap.clone();
-        *self.capture.lock() = cap;
+        self.replace_parts(vec![Recorded::new(String::new(), cap, self.status.clone(), 0.0)]);
         *self.sim.lock() = sim;
+    }
+
+    fn replace_parts(&self, parts: Vec<Recorded>) {
+        *self.parts.lock() = parts;
+        *self.sim.lock() = None;
         self.glitch_filter_samples.store(0, Ordering::Relaxed);
         self.capture_id.fetch_add(1, Ordering::Relaxed);
     }
 
-    /// Apply or clear a non-destructive glitch filter (min pulse width in samples; 0 = raw capture).
+    /// Apply or clear a non-destructive glitch filter (min pulse width in samples of the time axis; 0 = raw capture).
     pub fn set_glitch_filter(&self, min_samples: u64) {
-        let st = self.status.lock();
-        if matches!(st.state, AcqState::Starting | AcqState::Waiting | AcqState::Running) {
+        if self.recording() {
             return;
         }
-        drop(st);
-        let raw = self.raw_capture.lock().clone();
-        let next = if min_samples <= 1 {
-            self.glitch_filter_samples.store(0, Ordering::Relaxed);
-            raw
-        } else {
-            self.glitch_filter_samples.store(min_samples, Ordering::Relaxed);
-            Arc::new(analyze::glitch_filter(&raw.snapshot(), min_samples))
-        };
-        *self.capture.lock() = next;
+        let steps: Vec<f64> = self.timeline().parts.iter().map(|p| p.at.step).collect();
+        let raw: Vec<Arc<Capture>> = self.parts.lock().iter().map(|p| p.raw.clone()).collect();
+        let min_samples = if min_samples <= 1 { 0 } else { min_samples };
+        self.glitch_filter_samples.store(min_samples, Ordering::Relaxed);
+        let next: Vec<Arc<Capture>> = raw
+            .iter()
+            .zip(steps)
+            .map(|(raw, step)| match (min_samples as f64 / step).round() as u64 {
+                0 | 1 => raw.clone(),
+                n => Arc::new(analyze::glitch_filter(&raw.snapshot(), n)),
+            })
+            .collect();
+        for (p, next) in self.parts.lock().iter_mut().zip(next) {
+            p.capture = next;
+        }
         self.capture_id.fetch_add(1, Ordering::Relaxed);
     }
 
@@ -367,35 +537,42 @@ impl Engine {
         if rate == 0 {
             return;
         }
-        let st = self.status.lock();
-        if matches!(st.state, AcqState::Starting | AcqState::Waiting | AcqState::Running) {
+        if self.recording() {
             return;
         }
-        drop(st);
-        self.raw_capture.lock().set_samplerate(rate);
-        self.capture.lock().set_samplerate(rate);
+        {
+            // Devices recorded together know their rates.
+            let parts = self.parts.lock();
+            let [only] = &parts[..] else { return };
+            only.raw.set_samplerate(rate);
+            only.capture.set_samplerate(rate);
+        }
         self.capture_id.fetch_add(1, Ordering::Relaxed);
+    }
+
+    fn open_device(&self, id: &str) -> Result<Box<dyn devices::Driver>, String> {
+        #[cfg(feature = "hardware")]
+        {
+            let fw = self.fw_dirs.lock().clone();
+            devices::open(id, &fw, &self.sigrok_devices.lock())
+        }
+        #[cfg(not(feature = "hardware"))]
+        {
+            devices::open_demo_only(id)
+        }
     }
 
     pub fn start(&self, opts: StartOptions) -> Result<(), String> {
         self.stop();
-        #[cfg(feature = "hardware")]
-        let mut driver = {
-            let fw = self.fw_dirs.lock().clone();
-            devices::open(&opts.device_id, &fw, &self.sigrok_devices.lock())?
-        };
-        #[cfg(not(feature = "hardware"))]
-        let mut driver = devices::open_demo_only(&opts.device_id)?;
+        if opts.devices.len() > 1 {
+            return self.start_together(opts);
+        }
+        let mut driver = self.open_device(&opts.device_id)?;
         if let Some(v) = opts.voltage_threshold {
             driver.set_voltage_threshold(v);
         }
         driver.set_sample_limit(opts.sample_limit);
-        let channels = driver.channels();
-        let analog_names = driver.analog_channels();
-        let cap = Arc::new(Capture::new(opts.samplerate, channels));
-        if !analog_names.is_empty() {
-            cap.set_analog_channels(analog_names, "V");
-        }
+        let (cap, channels) = new_capture(&*driver, opts.samplerate);
         self.replace_capture(cap.clone());
         {
             let mut st = self.status.lock();
@@ -405,99 +582,127 @@ impl Engine {
             st.notice = None;
         }
         let stop = Arc::new(AtomicBool::new(false));
-        let status = self.status.clone();
-        let stop2 = stop.clone();
-        let run_acq = move || {
-            let unit = unitsize_for_channels(channels);
-            let (pre_samples, capped) = pretrigger_samples(opts.pretrigger_time, opts.samplerate, unit);
-            let capped = capped && opts.sample_limit == 0;
-            let feeder = std::cell::RefCell::new(Feeder::with_pulse(
-                cap,
-                unit,
-                opts.sample_limit,
-                &opts.trigger,
-                opts.pulse_trigger.as_ref(),
-                opts.pretrigger,
-                pre_samples,
-            ));
-            let mut announced = false;
-            #[cfg(feature = "hardware")]
-            let mut memory = crate::memory::MemoryGuard::new();
-            let mut out_of_memory = false;
-            let mut analog_sink = |ch: usize, samples: &[f32]| {
-                feeder.borrow_mut().stage_analog(ch, samples);
-            };
-            let mut sink = |d: &[u8]| {
-                let mut f = feeder.borrow_mut();
-                if !announced {
-                    status.lock().state = if f.armed() { AcqState::Waiting } else { AcqState::Running };
-                    announced = true;
-                }
-                let was_armed = f.armed();
-                let more = f.push(d);
-                if was_armed && !f.armed() {
-                    let mut st = status.lock();
-                    st.state = AcqState::Running;
-                    // Only a full ring was cut by the cap; a shorter one holds all there was.
-                    if capped && f.trigger_at() == Some(pre_samples) {
-                        st.pretrigger_kept = Some(pre_samples as f64 / opts.samplerate as f64);
-                    }
-                }
-                #[cfg(feature = "hardware")]
-                {
-                    out_of_memory = more && memory.is_low();
-                }
-                more && !out_of_memory
-            };
-            let progress = |m: &str| status.lock().message = m.to_string();
-            let res = driver.acquire_mixed(opts.samplerate, &mut sink, &mut analog_sink, &stop2, &progress);
-            let mut st = status.lock();
-            if out_of_memory {
-                st.notice = Some("Stopped because the computer was running out of memory. Everything recorded up to then was kept.".into());
+        self.run(vec![Recording {
+            driver,
+            capture: cap,
+            channels,
+            samplerate: opts.samplerate,
+            sample_limit: opts.sample_limit,
+            trigger: opts.trigger,
+            pulse_trigger: opts.pulse_trigger,
+            pretrigger: opts.pretrigger,
+            pretrigger_time: opts.pretrigger_time,
+            status: self.status.clone(),
+            stop,
+            member: None,
+        }])
+    }
+
+    fn start_together(&self, opts: StartOptions) -> Result<(), String> {
+        if cfg!(target_arch = "wasm32") {
+            return Err("Recording from several devices needs the desktop app".into());
+        }
+        let devs = opts.devices;
+        if devs.len() > MAX_DEVICES {
+            return Err(format!("At most {MAX_DEVICES} devices can record together"));
+        }
+        if let Some(d) = devs.iter().enumerate().find_map(|(i, d)| devs[..i].iter().any(|e| e.device_id == d.device_id).then_some(d)) {
+            return Err(format!("{} is selected twice", d.name));
+        }
+        if devs.iter().any(|d| !d.trigger.is_empty() || d.pulse_trigger.is_some()) {
+            return Err("Triggers work with one device only".into());
+        }
+        // Opened before anything is replaced, so that a missing device leaves the last capture alone.
+        let mut drivers = Vec::new();
+        for d in &devs {
+            let mut driver = self.open_device(&d.device_id).map_err(|e| format!("{}: {e}", d.name))?;
+            if let Some(v) = d.voltage_threshold {
+                driver.set_voltage_threshold(v);
             }
-            match res {
-                Ok(()) => {
-                    st.state = AcqState::Done;
-                    st.message.clear();
-                }
-                Err(e) => {
-                    st.state = AcqState::Error;
-                    st.message = e;
-                }
+            let streaming = !driver.is_buffered();
+            // Streaming devices send some samples that aren't kept, so only the feeder counts those.
+            driver.set_sample_limit(if streaming { 0 } else { d.sample_limit });
+            if driver.analog_channels().len() > ANALOG_PER_DEVICE {
+                return Err(format!("{} has too many analog channels to record with others", d.name));
             }
-        };
+            drivers.push((driver, streaming));
+        }
+        let stops: Vec<Arc<AtomicBool>> = devs.iter().map(|_| Arc::default()).collect();
+        let group = Arc::new(Group::new(drivers.iter().map(|d| d.1).collect(), stops.clone()));
+        let mut parts = Vec::new();
+        let mut runs = Vec::new();
+        for (index, ((d, (driver, streaming)), stop)) in devs.into_iter().zip(drivers).zip(stops).enumerate() {
+            let (cap, channels) = new_capture(&*driver, d.samplerate);
+            let status = Arc::new(Mutex::new(Status { state: AcqState::Starting, ..Status::default() }));
+            let part = Recorded::new(d.name, cap.clone(), status.clone(), d.ppm);
+            runs.push(Recording {
+                driver,
+                capture: cap,
+                channels,
+                samplerate: d.samplerate,
+                sample_limit: d.sample_limit,
+                trigger: d.trigger,
+                pulse_trigger: d.pulse_trigger,
+                pretrigger: opts.pretrigger,
+                pretrigger_time: opts.pretrigger_time,
+                status,
+                stop,
+                member: Some(Member { group: group.clone(), index, began: part.began.clone(), streaming }),
+            });
+            parts.push(part);
+        }
+        self.replace_parts(parts);
+        self.run(runs)
+    }
+
+    fn run(&self, recordings: Vec<Recording>) -> Result<(), String> {
         #[cfg(not(target_arch = "wasm32"))]
         {
-            let thread = std::thread::Builder::new()
-                .name("acquisition".into())
-                .spawn(run_acq)
-                .map_err(|e| e.to_string())?;
-            *self.acq.lock() = Some(Acquisition { stop, thread });
+            let mut acq = Acquisition { runs: Vec::new() };
+            for r in recordings {
+                let stop = r.stop.clone();
+                let thread = std::thread::Builder::new().name("acquisition".into()).spawn(move || r.run());
+                match thread {
+                    Ok(t) => acq.runs.push((stop, t)),
+                    Err(e) => {
+                        acq.stop();
+                        return Err(e.to_string());
+                    }
+                }
+            }
+            *self.acq.lock() = Some(acq);
         }
         #[cfg(target_arch = "wasm32")]
-        {
-            let _ = stop;
-            run_acq();
-        }
+        recordings.into_iter().for_each(Recording::run);
         Ok(())
     }
 
     pub fn stop(&self) {
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(a) = self.acq.lock().take() {
-            a.stop.store(true, Ordering::Relaxed);
-            let _ = a.thread.join();
+            a.stop();
         }
     }
 
     /// Swap in an empty capture and go back to `idle`. Ignored while a capture is in progress.
     pub fn clear(&self) {
-        let mut st = self.status.lock();
-        if matches!(st.state, AcqState::Starting | AcqState::Waiting | AcqState::Running) {
+        if self.recording() {
             return;
         }
-        let meta = self.capture.lock().snapshot().meta;
-        self.replace_capture(Arc::new(Capture::new(meta.samplerate, meta.channels)));
+        let empty: Vec<Recorded> = {
+            let parts = self.parts.lock();
+            let one = parts.len() == 1;
+            parts
+                .iter()
+                .map(|p| {
+                    let meta = p.capture.snapshot().meta;
+                    let status = if one { self.status.clone() } else { Arc::default() };
+                    Recorded::new(p.name.clone(), Arc::new(Capture::new(meta.samplerate, meta.channels)), status, p.ppm)
+                })
+                .collect()
+        };
+        self.replace_parts(empty);
+        let mut st = self.status.lock();
         st.state = AcqState::Idle;
         st.message.clear();
         st.pretrigger_kept = None;
@@ -505,24 +710,78 @@ impl Engine {
     }
 
     pub fn status(&self) -> Status {
-        let snap;
-        let len;
-        {
-            let cap = self.capture.lock();
-            len = cap.len();
-            snap = cap.snapshot();
-        }
-        let mut st = self.status.lock().clone();
-        st.samples = len;
-        st.samplerate = snap.meta.samplerate;
-        st.channels = snap.meta.channels;
-        st.trigger = snap.meta.trigger;
+        let (t, lead) = self.timeline_and_lead();
+        let mut st = if t.parts.len() == 1 { self.status.lock().clone() } else { self.joint_status(&t, lead) };
+        st.samples = t.len();
+        st.samplerate = t.samplerate;
+        st.channels = t.parts[0].snap.meta.channels;
+        st.trigger = t.trigger;
         st.capture_id = self.capture_id.load(Ordering::Relaxed);
         st.decoding = self.decoders.lock().values().any(|d| d.busy.load(Ordering::Relaxed));
         st.decode_gen = self.decode_gen.load(Ordering::Relaxed);
         st.glitch_filter = self.glitch_filter_samples.load(Ordering::Relaxed);
-        st.analog_channels = snap.analog.meta();
+        st.analog_channels = t
+            .parts
+            .iter()
+            .enumerate()
+            .flat_map(|(d, p)| {
+                p.snap.analog.meta().into_iter().map(move |m| AnalogChannelMeta { index: timeline::join_analog(d, m.index), ..m })
+            })
+            .collect();
         st
+    }
+
+    /// Status of a capture from several devices, which ends when the last of them does.
+    fn joint_status(&self, t: &Timeline, lead: f64) -> Status {
+        let clock = clock_device(t.parts.iter().map(|p| p.snap.meta.samplerate));
+        let parts = self.parts.lock();
+        let each: Vec<Status> = parts.iter().map(|p| p.status.lock().clone()).collect();
+        let any = |s: AcqState| each.iter().any(|e| e.state == s);
+        let state = [AcqState::Running, AcqState::Waiting, AcqState::Starting, AcqState::Done, AcqState::Error, AcqState::Idle]
+            .into_iter()
+            .find(|s| any(s.clone()))
+            .unwrap_or_default();
+        let named = |f: &dyn Fn(&Status) -> Option<String>| -> Vec<String> {
+            each.iter().zip(&t.parts).filter_map(|(s, p)| f(s).map(|m| format!("{}: {m}", p.name))).collect()
+        };
+        let failures = named(&|s| (s.state == AcqState::Error).then(|| s.message.clone()));
+        let progress = named(&|s| (is_active(&s.state) && !s.message.is_empty()).then(|| s.message.clone()));
+        // Low memory stops all devices for the same reason, so it is told once.
+        let mut notices: Vec<String> = each.iter().filter_map(|s| s.notice.clone()).collect();
+        notices.dedup();
+        let message = if state == AcqState::Error { failures.join(". ") } else { progress.join(". ") };
+        if state != AcqState::Error {
+            notices.extend(failures);
+        }
+        Status {
+            message,
+            notice: (!notices.is_empty()).then(|| notices.join(". ")),
+            pretrigger_kept: each.iter().filter_map(|s| s.pretrigger_kept).reduce(f64::min),
+            lead: lead as u64,
+            devices: t
+                .parts
+                .iter()
+                .zip(parts.iter())
+                .zip(&each)
+                .enumerate()
+                .map(|(i, ((p, r), s))| DeviceStatus {
+                    name: p.name.clone(),
+                    state: s.state.clone(),
+                    message: s.message.clone(),
+                    samples: p.snap.len,
+                    samplerate: p.snap.meta.samplerate,
+                    channels: p.snap.meta.channels,
+                    clock: i == clock,
+                    offset: p.at.offset - lead,
+                    ppm: if i == clock { 0.0 } else { r.ppm },
+                    start: p.at.offset,
+                    step: p.at.step,
+                    aligned: i == clock || r.offset.is_some(),
+                })
+                .collect(),
+            state,
+            ..Status::default()
+        }
     }
 
     pub fn measure(&self, channel: u8, sample: u64) -> Option<Measurement> {
@@ -805,10 +1064,7 @@ impl Engine {
     // ---- capture diff (Golden vs. Suspect) ----
 
     pub fn pin_reference(&self, marker_a: Option<u64>, channel_names: Vec<String>) -> Result<ReferenceSummary, String> {
-        if matches!(
-            self.status.lock().state,
-            AcqState::Starting | AcqState::Waiting | AcqState::Running
-        ) {
+        if self.recording() {
             return Err("Stop capture before pinning Golden Reference".into());
         }
         let snap = self.snapshot();
@@ -1455,6 +1711,7 @@ mod tests {
             pretrigger: 0.5,
             pretrigger_time: 0.01,
             voltage_threshold: None,
+            devices: vec![],
         };
         e.start(opts).unwrap();
         let t0 = Instant::now();
@@ -1476,6 +1733,7 @@ mod tests {
             pretrigger: 0.1,
             pretrigger_time: 0.1,
             voltage_threshold: None,
+            devices: vec![],
         }
     }
 
@@ -1530,7 +1788,7 @@ mod tests {
         let before: Vec<String> = e.list_devices().into_iter().map(|d| d.id).collect();
         let after: Vec<String> = e.rescan_devices().into_iter().map(|d| d.id).collect();
         assert_eq!(before, after);
-        assert_eq!(after.last().map(String::as_str), Some(devices::demo::ID));
+        assert_eq!(after[after.len() - 2..], [devices::demo::ID, devices::demo::SECOND_ID]);
         let st = e.sigrok_status();
         assert!(!st.found);
         assert_eq!(st.download.as_deref(), Some(sigrok::DOWNLOAD_PAGE));
@@ -1564,8 +1822,8 @@ esac"#,
         assert!(std::fs::read_to_string(&log).unwrap().contains("-d fx2lafw --scan"), "fx2lafw scanned too");
         let ids: Vec<String> = list.iter().map(|d| d.id.clone()).collect();
         let n = ids.len();
-        assert_eq!(ids[n - 2..], ["sigrok:ols:/dev/ttyACM0", devices::demo::ID]);
-        assert!(ids[..n - 2].iter().all(|i| i.starts_with("fx2:") || i.starts_with("saleae:")));
+        assert_eq!(ids[n - 3..], ["sigrok:ols:/dev/ttyACM0", devices::demo::ID, devices::demo::SECOND_ID]);
+        assert!(ids[..n - 3].iter().all(|i| i.starts_with("fx2:") || i.starts_with("saleae:")));
         assert_eq!(list[n - 2].default_samplerate, 20_000_000);
 
         for _ in 0..3 {
@@ -1629,6 +1887,7 @@ esac"#,
             pretrigger: 0.1,
             pretrigger_time: 0.1,
             voltage_threshold: None,
+            devices: vec![],
         };
         e.start(opts).unwrap();
         let st = wait_done(&e, Duration::from_secs(15));
@@ -1648,6 +1907,7 @@ esac"#,
             pretrigger: 0.1,
             pretrigger_time: 0.1,
             voltage_threshold: None,
+            devices: vec![],
         };
         e.start(opts).unwrap();
         let st = wait_done(&e, Duration::from_secs(15));
@@ -1672,6 +1932,7 @@ esac"#,
             pretrigger: 0.1,
             pretrigger_time: 0.1,
             voltage_threshold: None,
+            devices: vec![],
         };
         e.start(opts).unwrap();
         std::thread::sleep(Duration::from_millis(1500));
@@ -2055,5 +2316,127 @@ $enddefinitions $end\n\
             .unwrap();
         assert_eq!(loaded_override.has_samplerate, Some(false));
         assert_eq!(e.status().samplerate, 4_000_000);
+    }
+
+    // ---- several devices ----
+
+    fn device(id: &str, name: &str, samplerate: u64, seconds: f64) -> DeviceStart {
+        DeviceStart {
+            device_id: id.into(),
+            name: name.into(),
+            samplerate,
+            sample_limit: (seconds * samplerate as f64) as u64,
+            trigger: vec![],
+            pulse_trigger: None,
+            voltage_threshold: None,
+            ppm: 0.0,
+        }
+    }
+
+    fn together(devices: Vec<DeviceStart>) -> StartOptions {
+        StartOptions { devices, ..demo_opts(0) }
+    }
+
+    #[test]
+    fn two_devices_keep_their_own_rates_on_one_axis() {
+        let e = Engine::new();
+        // The faster device sets the axis although it comes second.
+        let mut slow = device(devices::demo::SECOND_ID, "Slow", 2_000_000, 0.2);
+        slow.ppm = 50.0;
+        e.start(together(vec![slow, device(devices::demo::ID, "Fast", 20_000_000, 0.2)])).unwrap();
+        let st = wait_done(&e, Duration::from_secs(10));
+        assert_eq!((st.state, st.message.as_str(), st.notice.clone()), (AcqState::Done, "", None));
+        assert_eq!(st.samplerate, 20_000_000);
+        let d = &st.devices;
+        assert_eq!((d[0].samples, d[1].samples), (400_000, 4_000_000));
+        assert_eq!((d[0].clock, d[1].clock, d[0].aligned, d[1].aligned), (false, true, false, true));
+        assert_eq!((d[1].offset, d[1].step, d[1].start), (0.0, 1.0, st.lead as f64));
+        assert!((d[0].step - 10.0 * 1.00005).abs() < 1e-9 && d[0].start >= 0.0);
+        assert!(d[0].offset.abs() < 0.1 * 20e6, "started {} samples apart", d[0].offset);
+        assert!(st.samples >= 4_000_000);
+        let analog: Vec<usize> = st.analog_channels.iter().map(|a| a.index).collect();
+        assert_eq!(analog, [0, 1, 16, 17]);
+        // Both see the same 10 kHz PWM on D7.
+        let t = e.timeline();
+        let period = |ch: u8, from: u64| {
+            let rise = |mut p| loop {
+                p = t.next_change(ch, p).unwrap();
+                if t.level(ch, p) == Some(true) {
+                    break p;
+                }
+            };
+            let a = rise(from);
+            rise(a) - a
+        };
+        assert!(period(7, st.lead + 1000).abs_diff(2000) <= 10 && period(71, st.lead + 500_000).abs_diff(2000) <= 10);
+        e.clear();
+        let st = e.status();
+        assert_eq!((st.state, st.samples, st.devices.len()), (AcqState::Idle, 0, 2));
+        // One device again: no trace of the others.
+        e.start(demo_opts(1000)).unwrap();
+        let st = wait_done(&e, Duration::from_secs(5));
+        assert_eq!((st.samples, st.devices.len(), st.lead), (1000, 0, 0));
+    }
+
+    #[test]
+    fn a_failing_device_leaves_the_others_running() {
+        let e = Engine::new();
+        e.start(together(vec![device(devices::demo::ID, "Main", 4_000_000, 0.8), device(devices::demo::FAILING_ID, "Bad", 1_000_000, 0.8)])).unwrap();
+        let st = wait_done(&e, Duration::from_secs(10));
+        assert_eq!((st.state, st.message.as_str()), (AcqState::Done, ""));
+        assert_eq!(st.notice.as_deref(), Some("Bad: The demo device was unplugged"));
+        assert_eq!((st.devices[0].samples, st.devices[1].state.clone()), (3_200_000, AcqState::Error));
+        assert!(st.devices[1].samples > 100_000 && st.devices[1].samples < 400_000, "{}", st.devices[1].samples);
+    }
+
+    #[test]
+    fn a_short_memory_ends_early() {
+        let e = Engine::new();
+        e.start(together(vec![device(devices::demo::ID, "Main", 4_000_000, 0.4), device(devices::demo::SHORT_ID, "Short", 1_000_000, 0.4)])).unwrap();
+        let st = wait_done(&e, Duration::from_secs(10));
+        assert_eq!((st.state, st.notice), (AcqState::Done, None));
+        assert_eq!((st.devices[0].samples, st.devices[1].samples), (1_600_000, 50_000));
+        // It fills its memory from the moment the others start, within a few blocks.
+        assert!(st.devices[1].offset.abs() < 0.1 * 4e6, "{}", st.devices[1].offset);
+    }
+
+    #[test]
+    fn stopping_ends_every_device() {
+        let e = Engine::new();
+        e.start(together(vec![device(devices::demo::ID, "A", 4_000_000, 0.0), device(devices::demo::SECOND_ID, "B", 4_000_000, 0.0)])).unwrap();
+        let t0 = Instant::now();
+        while e.status().devices.iter().any(|d| d.samples == 0) && t0.elapsed() < Duration::from_secs(10) {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(e.status().state, AcqState::Running);
+        e.stop();
+        let st = e.status();
+        assert!(st.devices.iter().all(|d| d.state == AcqState::Done && d.samples > 0));
+        // Equally fast: the first one is the clock.
+        assert!(st.devices[0].clock);
+    }
+
+    #[test]
+    fn unusable_sets_are_refused_and_keep_the_last_capture() {
+        let e = Engine::new();
+        e.start(demo_opts(1000)).unwrap();
+        wait_done(&e, Duration::from_secs(5));
+        let demo = |name: &str| device(devices::demo::ID, name, 4_000_000, 0.1);
+        let refuse = |v: Vec<DeviceStart>| e.start(together(v)).unwrap_err();
+        assert_eq!(refuse(vec![demo("A"), demo("B")]), "B is selected twice");
+        assert_eq!(refuse(vec![demo("A"); 5]), "At most 4 devices can record together");
+        assert!(refuse(vec![demo("A"), device("nope", "B", 1, 0.1)]).starts_with("B: Unknown device"));
+        assert_eq!(e.status().samples, 1000);
+    }
+
+    #[test]
+    fn a_silent_device_is_left_out() {
+        let stops: Vec<Arc<AtomicBool>> = vec![Arc::default(), Arc::default()];
+        let g = Group::new(vec![true, true], stops.clone());
+        assert!(!g.admit(0) && !g.admit(0));
+        g.pretend_waiting();
+        assert!(!g.admit(0), "the block that ends the wait is dropped");
+        assert!(g.admit(0) && !g.admit(1));
+        assert!(!stops[0].load(Ordering::Relaxed) && stops[1].load(Ordering::Relaxed));
     }
 }

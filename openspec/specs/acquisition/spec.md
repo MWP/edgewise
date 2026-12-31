@@ -114,3 +114,27 @@ A streaming capture SHALL be limited by the computer's memory, not by a smaller 
 #### Scenario: Until stopped, for too long
 - **WHEN** an "Until stopped" capture leaves less available memory than the reserve
 - **THEN** the capture ends in state `done` with all its samples, and a notice says that memory was running out
+
+### Requirement: Captures from several devices
+The system SHALL record from two to four different devices at the same time, each at its own sample rate and with its own sample limit and logic threshold. All devices SHALL be opened before the previous capture is replaced; if one can't be opened, or is given twice, the start SHALL fail with a message naming it. Nothing SHALL be kept until every streaming device delivers samples. A streaming device that delivers nothing within 10 seconds of the first one SHALL be left out with a message.
+
+The capture SHALL count as running while any device is, and stopping SHALL stop all of them. Status SHALL report name, state, message, sample count, sample rate, channel count and place on the time axis for each device.
+
+#### Scenario: Different sample rates
+- **WHEN** a device at 20 MHz and one at 2 MHz record together for 0.2 s
+- **THEN** the first holds 4,000,000 samples and the second 400,000
+
+#### Scenario: One device fails
+- **WHEN** one of the devices is unplugged during the capture
+- **THEN** its samples up to then are kept, the other devices carry on, and the notice names the failed device
+
+#### Scenario: Device with a small memory
+- **WHEN** a device that fills its own memory first records together with a streaming one
+- **THEN** it starts when the streaming device's samples are first kept, and its recording ends early
+
+### Requirement: Common time axis
+Recordings from several devices SHALL share one time axis that counts samples of the fastest device, or of the first of them if several are equally fast, from the earliest sample recorded. Until the user aligns them, devices SHALL be placed by the time their samples arrived at the computer. Channel numbers SHALL be 64 × device + channel, and analog channel numbers 16 × device + channel, so those of the first device are the same as without other devices.
+
+#### Scenario: Slower device started first
+- **WHEN** the slower device began recording before the fastest one
+- **THEN** the axis starts at the slower device's first sample and no position is negative

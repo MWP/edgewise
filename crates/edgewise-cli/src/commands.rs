@@ -450,14 +450,14 @@ fn resolve_device(
         // Prefer ready physical hardware (native USB first, then sigrok).
         if let Some(dev) = list
             .iter()
-            .find(|d| d.id != devices::demo::ID && d.missing_firmware.is_none())
+            .find(|d| !devices::demo::is_demo(&d.id) && d.missing_firmware.is_none())
             .cloned()
         {
             return Ok(dev);
         }
         // If any physical device was present but missing firmware, report that clearly if --no-demo.
         if no_demo {
-            if let Some(unready) = list.iter().find(|d| d.id != devices::demo::ID) {
+            if let Some(unready) = list.iter().find(|d| !devices::demo::is_demo(&d.id)) {
                 if let Some(fw) = &unready.missing_firmware {
                     return Err(CliError(format!(
                         "Detected {} ({}) but required firmware '{fw}' is missing (pass --firmware-dir <DIR>)",
@@ -616,6 +616,7 @@ fn cmd_capture(args: CaptureArgs) -> Result<CliOutcome, CliError> {
             pretrigger: args.pretrigger,
             pretrigger_time: 0.1,
             voltage_threshold: args.threshold,
+            devices: vec![],
         })
         .map_err(CliError)?;
 

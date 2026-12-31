@@ -1923,6 +1923,7 @@ printf 'noop' > squashfs-root/usr/bin/other
             pretrigger: 0.1,
             pretrigger_time: 0.1,
             voltage_threshold: None,
+            devices: vec![],
         };
         e.start(opts).expect("engine.start failed");
         let deadline = Instant::now() + Duration::from_secs(10);

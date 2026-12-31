@@ -217,6 +217,11 @@ impl Feeder {
         self.analog_pending[channel].extend_from_slice(samples);
     }
 
+    /// Drop staged analog samples whose digital block isn't kept.
+    pub fn discard_analog(&mut self) {
+        self.analog_pending.iter_mut().for_each(Vec::clear);
+    }
+
     fn flush_analog_direct(&mut self, digital_written_after: u64) {
         for ch in 0..self.analog_pending.len() {
             let pending = &mut self.analog_pending[ch];
