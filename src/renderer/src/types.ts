@@ -66,6 +66,25 @@ export interface DeviceInfo {
   serialNumber?: string
   /** True when the connected SUMP device matches a remembered paired device. */
   paired?: boolean
+  /** Inputs that can be recorded as analog, on streaming devices that offer a choice. */
+  analog?: AnalogSpec
+}
+
+export interface AnalogSpec {
+  /** Names of the inputs, by number. */
+  channels: string[]
+  /** Rates to choose from; 0 stands for the rate of the digital channels. */
+  samplerates: number[]
+  defaultSamplerate: number
+  /** Inputs recorded when nothing is chosen. */
+  defaultChannels: number[]
+}
+
+/** Inputs to record as analog. */
+export interface AnalogSettings {
+  channels: number[]
+  /** 0 = the rate of the digital channels. */
+  samplerate: number
 }
 
 export type WinUsbInstallStatus =
@@ -105,12 +124,16 @@ export interface AnalogChannelMeta {
   name: string
   unit: string
   samples: number
+  /** Digital samples of its device per analog sample (1 when missing). */
+  step?: number
+  /** Position of the first analog sample, in digital samples of its device (0 when missing). */
+  offset?: number
   min: number | null
   max: number | null
 }
 
 /** What the channel list shows. The numbers that change while recording stay in the status. */
-export interface AnalogChannel extends Omit<AnalogChannelMeta, 'samples' | 'min' | 'max'> {
+export interface AnalogChannel extends Omit<AnalogChannelMeta, 'samples' | 'step' | 'offset' | 'min' | 'max'> {
   color: string
   visible: boolean
 }
@@ -145,6 +168,8 @@ export interface DeviceStart {
   trigger: { channel: number; condition: string }[]
   pulseTrigger?: PulseTrigger | null
   voltageThreshold?: number
+  /** The device's default when missing. */
+  analog?: AnalogSettings
   ppm?: number
 }
 

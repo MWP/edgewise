@@ -108,6 +108,17 @@ The system SHALL support synchronized chunked `f32` analog channels with per-chu
 - **WHEN** a mixed-signal capture with analog channels is saved as `.sr` and reopened
 - **THEN** all analog channel names, sample counts, and `f32` sample values are preserved identically
 
+### Requirement: Separate analog sample rate
+Analog channels SHALL be able to have a sample rate of their own, lower or higher than the digital one of their device. Their samples SHALL be placed by time in the waveform view, in cursor readouts and measurements, when a trigger, the pre-trigger share or the sample limit cuts the capture, and in captures from several devices. A `.sr` file SHALL keep the analog samples at their own rate, with their timing in an `edgewise-analog.json` entry that is left out when both rates are the same.
+
+#### Scenario: Triggered capture with two rates
+- **WHEN** a capture with digital at 20 MS/s and analog at 12.5 MS/s ends after a trigger with half its samples before it
+- **THEN** analog and digital edges of the same signal line up over the whole capture
+
+#### Scenario: Saved and reopened
+- **WHEN** such a capture is saved as `.sr` and reopened
+- **THEN** the analog samples have the same values and times
+
 ### Requirement: Captures end before memory runs out
 A streaming capture SHALL be limited by the computer's memory, not by a smaller fixed amount. When less than a reserve is left available (a sixteenth of the memory, between 1 and 4 GiB, or `EDGEWISE_MEMORY_RESERVE_MB`), the system SHALL stop the capture, keep everything recorded and tell the user why it stopped.
 

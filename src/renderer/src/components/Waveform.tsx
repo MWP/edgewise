@@ -316,15 +316,16 @@ export function Waveform() {
             : Promise.all(
                 analogRows.map((r) => {
                   const { start, spp } = ownView(view, parts[analogDevice(r.analog.index)] ?? parts[0])
-                  if (spp >= 1) {
+                  const { step = 1, offset = 0 } = status.analogChannels?.find((a) => a.index === r.analog.index) ?? {}
+                  if (spp >= step) {
                     return engine
                       .analogRender(r.analog.index, start, spp / dpr, cols)
                       .then((data) => ({ kind: 'lod' as const, data, start, spp }))
                   }
-                  const first = Math.max(0, Math.floor(start))
+                  const first = Math.max(0, Math.floor((start - offset) / step))
                   return engine
-                    .analogSamples(r.analog.index, first, Math.ceil(w * spp) + 2)
-                    .then((data) => ({ kind: 'raw' as const, data, first }))
+                    .analogSamples(r.analog.index, first, Math.ceil((w * spp) / step) + 2)
+                    .then((data) => ({ kind: 'raw' as const, data, start: offset + first * step, step }))
                 })
               )
 
@@ -1376,7 +1377,7 @@ const AnalogLabel = memo(function AnalogLabel({
     >
       <span className="ch-bar clickable" style={{ background: analog.color }} onClick={cycleColor} title="Click to change color" />
       {tag && <DeviceTag name={tag} />}
-      <span className="analog-tag mono">A{ownAnalog(analog.index)}</span>
+      <span className="analog-tag mono">{/^A\d+/.exec(analog.name)?.[0] ?? `A${ownAnalog(analog.index)}`}</span>
       <span className="analog-meta">
         <span className="analog-name" title={`${analog.name} (analog)`}>
           {analog.name}

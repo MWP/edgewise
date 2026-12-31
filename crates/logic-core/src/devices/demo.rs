@@ -1,6 +1,7 @@
 //! Synthetic device streaming UART, I2C, SPI and PWM in real time.
 
-use super::{DeviceInfo, Driver};
+use super::{AnalogSettings, AnalogSpec, DeviceInfo, Driver};
+use crate::engine::DeviceStart;
 use std::sync::atomic::{AtomicBool, Ordering};
 #[cfg(not(target_arch = "wasm32"))]
 use std::time::{Duration, Instant};
@@ -27,10 +28,79 @@ pub fn info() -> DeviceInfo {
         pid: None,
         serial_number: None,
         paired: None,
+        analog: Some(analog_spec()),
     }
 }
 
-pub struct Demo;
+/// Analog rates below, above and not in step with the digital ones.
+fn analog_spec() -> AnalogSpec {
+    AnalogSpec {
+        channels: vec!["A0 (RC)".into(), "A1 (Sine)".into()],
+        samplerates: vec![0, 100_000, 1_000_000, 12_500_000, 50_000_000],
+        default_samplerate: 0,
+        default_channels: vec![0, 1],
+    }
+}
+
+/// Sends the chosen analog signals along with the digital samples.
+struct AnalogFeed {
+    tables: Vec<Vec<f32>>,
+    /// Analog samples per digital one.
+    ratio: f64,
+    /// Table entry of sample 0, and entries per analog sample.
+    late: f64,
+    step: f64,
+    sent: u64,
+}
+
+impl AnalogFeed {
+    fn new(chosen: &AnalogSettings, samplerate: u64, table_rate: Option<u64>, late: f64, ppm: f64) -> AnalogFeed {
+        let rate = if chosen.samplerate == 0 { samplerate } else { chosen.samplerate };
+        let table_rate = table_rate.unwrap_or(rate);
+        let mut all = analog_pattern(table_rate);
+        AnalogFeed {
+            tables: chosen.channels.iter().map(|&c| std::mem::take(&mut all[c as usize])).collect(),
+            ratio: rate as f64 / samplerate as f64,
+            late: late * table_rate as f64,
+            step: table_rate as f64 / rate as f64 * (1.0 + ppm / 1e6),
+            sent: 0,
+        }
+    }
+
+    /// Sends the samples up to the digital sample `end`.
+    fn send(&mut self, end: u64, sink: &mut dyn FnMut(usize, &[f32])) {
+        let end = (end as f64 * self.ratio).ceil() as u64;
+        for (ch, table) in self.tables.iter().enumerate() {
+            let at = |n: u64| (self.late + n as f64 * self.step) as u64 as usize % table.len();
+            sink(ch, &(self.sent..end).map(|n| table[at(n)]).collect::<Vec<_>>());
+        }
+        self.sent = end;
+    }
+}
+
+fn analog_names(chosen: &AnalogSettings) -> Vec<String> {
+    let names = analog_spec().channels;
+    chosen.channels.iter().map(|&c| names[c as usize].clone()).collect()
+}
+
+fn own_rate(chosen: &AnalogSettings) -> Option<u64> {
+    (chosen.samplerate != 0).then_some(chosen.samplerate)
+}
+
+pub struct Demo {
+    analog: AnalogSettings,
+}
+
+impl Default for Demo {
+    fn default() -> Self {
+        Demo { analog: default_analog() }
+    }
+}
+
+fn default_analog() -> AnalogSettings {
+    let spec = analog_spec();
+    AnalogSettings { channels: spec.default_channels, samplerate: spec.default_samplerate }
+}
 
 /// A second device watching the same signals with its own clock, for captures from several devices.
 pub const SECOND_ID: &str = "demo-2";
@@ -71,7 +141,7 @@ pub fn infos() -> Vec<DeviceInfo> {
 
 pub fn open(id: &str) -> Option<Box<dyn Driver>> {
     Some(match id {
-        ID => Box::new(Demo),
+        ID => Box::new(Demo::default()),
         SECOND_ID => Box::new(SecondDemo::default()),
         SHORT_ID => Box::new(SecondDemo { memory: Some(SHORT_SAMPLES), ..Default::default() }),
         FAILING_ID => Box::new(SecondDemo { fails_after: Some(0.3), ..Default::default() }),
@@ -79,12 +149,18 @@ pub fn open(id: &str) -> Option<Box<dyn Driver>> {
     })
 }
 
-#[derive(Default)]
 struct SecondDemo {
+    analog: AnalogSettings,
     /// Fills this many samples first and sends them afterwards.
     memory: Option<u64>,
     fails_after: Option<f64>,
     limit: u64,
+}
+
+impl Default for SecondDemo {
+    fn default() -> Self {
+        SecondDemo { analog: default_analog(), memory: None, fails_after: None, limit: 0 }
+    }
 }
 
 impl SecondDemo {
@@ -98,7 +174,16 @@ impl Driver for SecondDemo {
     }
 
     fn analog_channels(&self) -> Vec<String> {
-        Demo.analog_channels()
+        analog_names(&self.analog)
+    }
+
+    fn prepare(&mut self, settings: &DeviceStart) -> Result<(), String> {
+        self.analog = analog_spec().choose(settings.analog.as_ref())?;
+        Ok(())
+    }
+
+    fn analog_samplerate(&self) -> Option<u64> {
+        own_rate(&self.analog)
     }
 
     fn is_buffered(&self) -> bool {
@@ -128,7 +213,7 @@ impl Driver for SecondDemo {
         _progress: &dyn Fn(&str),
     ) -> Result<(), String> {
         let digital = pattern(Self::TABLE_RATE);
-        let analog = analog_pattern(Self::TABLE_RATE);
+        let mut analog = AnalogFeed::new(&self.analog, rate, Some(Self::TABLE_RATE), SECOND_LATE_S, SECOND_PPM);
         let total = self.memory.map(|m| if self.limit == 0 { m } else { self.limit.min(m) });
         let chunk = total.unwrap_or((rate / 100).max(1));
         // Table entries per sample: a slow clock leaves more time between samples.
@@ -144,9 +229,7 @@ impl Driver for SecondDemo {
             while let Some(wait) = due.checked_sub(t0.elapsed()).filter(|_| !stop.load(Ordering::Relaxed)) {
                 std::thread::sleep(wait.min(Duration::from_millis(50)));
             }
-            for (ch, table) in analog.iter().enumerate() {
-                analog_sink(ch, &at.iter().map(|&i| table[i]).collect::<Vec<_>>());
-            }
+            analog.send(sent, analog_sink);
             if !sink(&at.iter().map(|&i| digital[i]).collect::<Vec<_>>()) || total.is_some() {
                 break;
             }
@@ -299,7 +382,16 @@ impl Driver for Demo {
     }
 
     fn analog_channels(&self) -> Vec<String> {
-        vec!["A0 (RC)".into(), "A1 (Sine)".into()]
+        analog_names(&self.analog)
+    }
+
+    fn prepare(&mut self, settings: &DeviceStart) -> Result<(), String> {
+        self.analog = analog_spec().choose(settings.analog.as_ref())?;
+        Ok(())
+    }
+
+    fn analog_samplerate(&self) -> Option<u64> {
+        own_rate(&self.analog)
     }
 
     fn acquire(
@@ -322,35 +414,27 @@ impl Driver for Demo {
         _progress: &dyn Fn(&str),
     ) -> Result<(), String> {
         let buf = pattern(rate);
-        let analog = analog_pattern(rate);
+        let mut analog = AnalogFeed::new(&self.analog, rate, None, 0.0, 0.0);
         let chunk = ((rate / 100) as usize).max(1); // 10 ms
         #[cfg(not(target_arch = "wasm32"))]
         let t0 = Instant::now();
-        #[cfg(not(target_arch = "wasm32"))]
         let mut sent = 0u64;
         let mut pos = 0usize;
         let mut tmp = Vec::with_capacity(chunk);
-        let mut atmp0 = Vec::with_capacity(chunk);
-        let mut atmp1 = Vec::with_capacity(chunk);
         while !stop.load(Ordering::Relaxed) {
             tmp.clear();
-            atmp0.clear();
-            atmp1.clear();
             while tmp.len() < chunk {
                 let take = (chunk - tmp.len()).min(buf.len() - pos);
                 tmp.extend_from_slice(&buf[pos..pos + take]);
-                atmp0.extend_from_slice(&analog[0][pos..pos + take]);
-                atmp1.extend_from_slice(&analog[1][pos..pos + take]);
                 pos = (pos + take) % buf.len();
             }
-            analog_sink(0, &atmp0);
-            analog_sink(1, &atmp1);
+            sent += chunk as u64;
+            analog.send(sent, analog_sink);
             if !sink(&tmp) {
                 break;
             }
             #[cfg(not(target_arch = "wasm32"))]
             {
-                sent += chunk as u64;
                 let due = Duration::from_secs_f64(sent as f64 / rate as f64);
                 if let Some(wait) = due.checked_sub(t0.elapsed()) {
                     std::thread::sleep(wait);
@@ -390,5 +474,31 @@ mod tests {
         let spi = SpiConfig { clk: 3, mosi: Some(4), miso: Some(5), cs: Some(6), ..Default::default() };
         let miso = text(DecoderConfig::Spi(spi), 1);
         assert_eq!(miso[..4], ["0xFF", "0xEF", "0x40", "0x18"]);
+    }
+
+    #[test]
+    fn analog_rates_leave_the_signals_in_place() {
+        // The sine crosses its middle upwards every 2 ms, whatever rate it is recorded at.
+        for id in [ID, SECOND_ID] {
+            for rate in analog_spec().samplerates {
+                let mut dev = open(id).unwrap();
+                dev.prepare(&DeviceStart { analog: Some(AnalogSettings { channels: vec![1], samplerate: rate }), ..Default::default() }).unwrap();
+                assert_eq!(dev.analog_channels(), ["A1 (Sine)"]);
+                let digital = 4_000_000u64;
+                let (mut volts, mut seen) = (Vec::new(), 0usize);
+                let mut sink = |d: &[u8]| {
+                    seen += d.len();
+                    seen < 80_000
+                };
+                dev.acquire_mixed(digital, &mut sink, &mut |ch, v| if ch == 0 { volts.extend_from_slice(v) }, &AtomicBool::new(false), &|_| {}).unwrap();
+                let own = dev.analog_samplerate().unwrap_or(digital) as f64;
+                assert_eq!(volts.len(), (seen as f64 / digital as f64 * own).ceil() as usize, "{id} at {rate}");
+                let rise = volts.windows(2).position(|w| w[0] < 1.65 && w[1] >= 1.65).unwrap() as f64 / own;
+                let want = if id == ID { 0.002 } else { 0.004 - SECOND_LATE_S };
+                assert!((rise - want).abs() < 2.0 / own + 1e-6, "{id} at {rate}: {rise}");
+            }
+        }
+        let bad = DeviceStart { analog: Some(AnalogSettings { channels: vec![0], samplerate: 7 }), ..Default::default() };
+        assert!(Demo::default().prepare(&bad).unwrap_err().contains("7 Hz"));
     }
 }

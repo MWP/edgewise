@@ -4,6 +4,7 @@ import { chosenDevices, renameDevice, selectDevice, setDeviceOption, toggleDevic
 import { MAX_DEVICES } from '../devices'
 import { fmtRate, fmtTime } from '../format'
 import { set, useStore } from '../store'
+import { AnalogRow } from './AnalogChoice'
 import { ThresholdOptions } from './ThresholdOptions'
 
 export const CONNECT_SERIAL_OPTION_VALUE = '__edgewise_connect_serial__'
@@ -127,6 +128,7 @@ export function DevicePicker({ busy }: { busy: boolean }) {
                         <ThresholdOptions spec={dev.voltageThreshold} />
                       </select>
                     )}
+                    {dev?.analog && c.analog && <AnalogRow slot={slot} name={c.name} spec={dev.analog} value={c.analog} />}
                     {dev?.maxSamples && (duration === 0 || duration * c.samplerate > dev.maxSamples) && (
                       <div className="device-short">
                         Stops after {fmtTime(dev.maxSamples / c.samplerate)}, when its memory is full. The others carry on.

@@ -275,6 +275,10 @@ pub struct AnalogChannelMeta {
     pub name: String,
     pub unit: String,
     pub samples: u64,
+    /// Digital samples per analog sample; 1 when both have the same rate.
+    pub step: f64,
+    /// Position of analog sample 0, in digital samples.
+    pub offset: f64,
     pub min: Option<f32>,
     pub max: Option<f32>,
 }
@@ -329,6 +333,55 @@ impl AnalogChannelState {
 /// Thread-safe growable collection of analog channels aligned with a digital `Capture`.
 pub struct AnalogStore {
     channels: Mutex<Vec<AnalogChannelState>>,
+    timing: Mutex<AnalogTiming>,
+}
+
+/// Keeps rounding from moving a sample that lies exactly on a position.
+const EPS: f64 = 1e-6;
+
+/// Where analog samples lie on the digital timeline: sample `i` is at `offset + i * step`,
+/// in digital samples.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct AnalogTiming {
+    pub step: f64,
+    pub offset: f64,
+}
+
+impl Default for AnalogTiming {
+    fn default() -> Self {
+        AnalogTiming { step: 1.0, offset: 0.0 }
+    }
+}
+
+impl AnalogTiming {
+    pub fn is_valid(&self) -> bool {
+        self.step.is_finite() && self.step > 0.0 && self.offset.is_finite()
+    }
+
+    /// Analog position, with a fraction, at a digital one.
+    #[inline]
+    fn index(&self, sample: f64) -> f64 {
+        (sample - self.offset) / self.step
+    }
+
+    /// First analog sample at or after a digital position.
+    pub fn first_at(&self, sample: u64) -> u64 {
+        (self.index(sample as f64) - EPS).ceil().max(0.0) as u64
+    }
+
+    /// Analog samples current somewhere in a range of digital positions; at least one.
+    pub fn span(&self, start: u64, end: u64) -> (u64, u64) {
+        if start >= end {
+            return (0, 0);
+        }
+        let first = self.current_at(start);
+        (first, self.first_at(end).max(first + 1))
+    }
+
+    /// The latest analog sample at a digital position, or the first one when none came before.
+    fn current_at(&self, sample: u64) -> u64 {
+        (self.index(sample as f64) + EPS).max(0.0) as u64
+    }
 }
 
 impl Default for AnalogStore {
@@ -341,6 +394,7 @@ impl AnalogStore {
     pub fn new() -> Self {
         Self {
             channels: Mutex::new(Vec::new()),
+            timing: Mutex::default(),
         }
     }
 
@@ -352,6 +406,7 @@ impl AnalogStore {
             .collect();
         Self {
             channels: Mutex::new(chs),
+            timing: Mutex::default(),
         }
     }
 
@@ -370,7 +425,16 @@ impl AnalogStore {
                 has_finite: c.has_finite,
             })
             .collect();
-        Self { channels: Mutex::new(chs) }
+        Self { channels: Mutex::new(chs), timing: Mutex::new(snap.timing) }
+    }
+
+    pub fn timing(&self) -> AnalogTiming {
+        *self.timing.lock()
+    }
+
+    pub fn set_timing(&self, timing: AnalogTiming) {
+        debug_assert!(timing.is_valid());
+        *self.timing.lock() = timing;
     }
 
     pub fn append(&self, channel: usize, samples: &[f32]) {
@@ -398,6 +462,7 @@ impl AnalogStore {
     pub fn snapshot(&self) -> AnalogSnapshot {
         let chs = self.channels.lock();
         AnalogSnapshot {
+            timing: self.timing(),
             channels: chs
                 .iter()
                 .map(|c| AnalogChannelSnap {
@@ -454,12 +519,17 @@ impl AnalogChannelSnap {
 /// Immutable zero-copy snapshot of all analog channels at a point in time.
 #[derive(Clone, Default)]
 pub struct AnalogSnapshot {
+    timing: AnalogTiming,
     channels: Vec<AnalogChannelSnap>,
 }
 
 impl AnalogSnapshot {
     pub fn empty() -> Self {
-        Self { channels: Vec::new() }
+        Self::default()
+    }
+
+    pub fn timing(&self) -> AnalogTiming {
+        self.timing
     }
 
     pub fn channel_count(&self) -> usize {
@@ -483,6 +553,8 @@ impl AnalogSnapshot {
                 name: c.name.clone(),
                 unit: c.unit.clone(),
                 samples: c.len,
+                step: self.timing.step,
+                offset: self.timing.offset,
                 min: c.has_finite.then_some(c.global_min),
                 max: c.has_finite.then_some(c.global_max),
             })
@@ -496,8 +568,10 @@ impl AnalogSnapshot {
         c.chunks.iter().map(|ck| ck.data.as_slice()).collect()
     }
 
+    /// Voltage at a digital sample position: the latest analog sample up to there.
     pub fn value_at(&self, ch: usize, sample: u64) -> Option<f32> {
         let c = self.channels.get(ch)?;
+        let sample = self.timing.current_at(sample);
         if sample >= c.len {
             return None;
         }
@@ -505,13 +579,15 @@ impl AnalogSnapshot {
         v.is_finite().then_some(v)
     }
 
+    /// Lowest and highest voltage between two digital sample positions.
     pub fn range(&self, ch: usize, start: u64, end: u64) -> Option<(f32, f32)> {
         let c = self.channels.get(ch)?;
-        let mm = c.summary(start, end)?;
+        let (a, b) = self.timing.span(start, end);
+        let mm = c.summary(a, b)?;
         Some((mm.min, mm.max))
     }
 
-    /// Sums over `[start, end)`. Those of full chunks are kept for the next call.
+    /// Sums over analog samples `[start, end)`. Those of full chunks are kept for the next call.
     pub fn sums(&self, ch: usize, start: u64, end: u64) -> Sums {
         let mut out = Sums::default();
         self.each_chunk(ch, start, end, |chunk, _, a, b| {
@@ -521,7 +597,7 @@ impl AnalogSnapshot {
         out
     }
 
-    /// First sample in `[start, end)` above (or below) `level`.
+    /// First of the analog samples `[start, end)` above (or below) `level`.
     pub fn find_level(&self, ch: usize, start: u64, end: u64, level: f32, above: bool) -> Option<u64> {
         self.each_chunk(ch, start, end, |chunk, base, a, b| chunk.find(a, b, level, above).map(|i| base + i as u64))
     }
@@ -543,6 +619,7 @@ impl AnalogSnapshot {
         None
     }
 
+    /// Stored analog samples; `start` and `count` count analog samples, not digital ones.
     pub fn samples(&self, ch: usize, start: u64, count: u64) -> Vec<f32> {
         let Some(c) = self.channels.get(ch) else {
             return Vec::new();
@@ -565,7 +642,8 @@ impl AnalogSnapshot {
         out
     }
 
-    /// Interleaved `(min, max)` pairs per pixel for `[start, start + spp * width)`.
+    /// Interleaved `(min, max)` pairs per pixel for `[start, start + spp * width)`,
+    /// with `start` and `spp` in digital samples.
     /// Empty / out-of-range pixels emit `(NaN, NaN)`.
     pub fn render(&self, ch: usize, start: f64, spp: f64, width: usize) -> Vec<f32> {
         let mut out = vec![f32::NAN; width * 2];
@@ -576,6 +654,7 @@ impl AnalogSnapshot {
             return out;
         }
         let n = c.len;
+        let (start, spp) = (self.timing.index(start), spp / self.timing.step);
         for px in 0..width {
             let a_f = start + px as f64 * spp;
             let b_f = start + (px + 1) as f64 * spp;
@@ -606,6 +685,23 @@ mod tests {
         assert_eq!((held[1].data.len(), ch.chunks[1].data.len()), (10, 15));
         assert!(Arc::ptr_eq(&held[0], &ch.chunks[0]), "full blocks are never copied");
         assert_eq!(ch.chunks[1].data.capacity(), held[1].data.capacity(), "the copy keeps its room to grow");
+    }
+
+    #[test]
+    fn positions_are_digital_samples_at_any_rate() {
+        let store = AnalogStore::with_channels(vec!["A0".into()], "V");
+        store.set_timing(AnalogTiming { step: 4.0, offset: 2.0 });
+        store.append(0, &[0.0, 1.0, 2.0, 3.0]); // at 2, 6, 10 and 14
+        let s = store.snapshot();
+        assert_eq!([0, 2, 5, 6, 9, 10, 17].map(|p| s.value_at(0, p)), [0.0, 0.0, 0.0, 1.0, 1.0, 2.0, 3.0].map(Some));
+        assert_eq!(s.value_at(0, 18), None);
+        assert_eq!(s.range(0, 6, 14), Some((1.0, 2.0)));
+        assert_eq!(s.range(0, 7, 8), Some((1.0, 1.0)));
+        assert_eq!(s.range(0, 8, 8), None);
+        assert_eq!(s.render(0, 2.0, 8.0, 2), [0.0, 1.0, 2.0, 3.0]);
+        assert_eq!((s.meta()[0].step, s.meta()[0].offset), (4.0, 2.0));
+        let again = AnalogStore::from_snapshot(&s).snapshot();
+        assert_eq!((again.timing(), again.samples(0, 1, 2)), (s.timing(), vec![1.0, 2.0]));
     }
 
     #[test]

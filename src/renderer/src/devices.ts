@@ -1,4 +1,4 @@
-import type { Status, PipelineSpec, PipelineStage } from './types'
+import type { AnalogSettings, Status, PipelineSpec, PipelineStage } from './types'
 import type { ViewRange } from './view'
 
 // Channels of several devices share one numbering: device 0 keeps its own numbers.
@@ -50,6 +50,8 @@ export interface MoreDevice {
   channels: number
   samplerate: number
   voltageThreshold: number
+  /** Inputs recorded as analog; the device's default when missing. */
+  analog?: AnalogSettings | null
 }
 
 const MAX_NAME = 16

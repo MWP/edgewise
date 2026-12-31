@@ -64,6 +64,15 @@ pub struct CaptureArgs {
     #[arg(long, value_name = "VOLTS")]
     pub threshold: Vec<f64>,
 
+    /// Inputs to record as analog, e.g. 0,4,8 or "none" (default: chosen by the device).
+    /// With several devices, put the device's position first: 2/0,4
+    #[arg(long, value_name = "CHANNELS")]
+    pub analog: Vec<String>,
+
+    /// Analog sample rate, e.g. 6.25M (default: chosen by the device). With several devices: 2/6.25M
+    #[arg(long = "analog-rate", value_name = "RATE")]
+    pub analog_rate: Vec<String>,
+
     /// Maximum wait time for trigger + capture completion (e.g. 15s)
     #[arg(long)]
     pub timeout: Option<String>,

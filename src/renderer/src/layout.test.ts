@@ -277,7 +277,7 @@ describe('layoutRows', () => {
         rows,
         scrollY: 0,
         wave: { kind: 'raw', data: new Uint16Array([0, 1, 0]), first: 10 },
-        analogWaves: new Map([[0, { kind: 'raw', data: new Float32Array([0, NaN, 1]), first: 10 }]]),
+        analogWaves: new Map([[0, { kind: 'raw', data: new Float32Array([0, NaN, 1]), start: 10, step: 1 }]]),
         annotations: new Map(),
         markers: [],
         hover: null,

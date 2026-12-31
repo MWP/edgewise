@@ -1,8 +1,9 @@
 import { DECODER_DEFAULTS, decoderChannels, sameFx2Model } from './actions'
+import { fitAnalog, parseAnalog } from './analog'
 import { DEVICE_CHANNELS, hasChannel, MAX_DEVICES, uniqueDeviceName, type Drift, type MoreDevice } from './devices'
 import { clampRowHeight, isHeightKey } from './layout'
 import { DURATIONS, makeChannels, type DecoderPlacement, type State } from './store'
-import { isStackedConfig, type Channel, type DecoderConfig, type DeviceInfo, type PairedSerialDevice, type TriggerCondition } from './types'
+import { isStackedConfig, type AnalogSettings, type Channel, type DecoderConfig, type DeviceInfo, type PairedSerialDevice, type TriggerCondition } from './types'
 
 /** The capture settings kept across launches (spec: app-shell, Remembered capture settings). */
 export interface SavedChannel {
@@ -34,6 +35,8 @@ export interface Saved {
   pretriggerTime: number
   /** Optional programmable input voltage threshold in volts (omitted when default 1.5 V). */
   voltageThreshold?: number
+  /** Optional inputs recorded as analog (omitted for the device's default). */
+  analog?: AnalogSettings
   channels: (SavedChannel | null)[]
   /** Optional display ordering of hardware channel indices (omitted when default 0..n-1). */
   channelOrder?: number[]
@@ -90,7 +93,7 @@ export function clampThreshold(v: number, min: number, max: number, step = 0.1):
 
 export function toSaved(
   s: Pick<State, 'deviceId' | 'samplerate' | 'duration' | 'pretrigger' | 'pretriggerTime' | 'channels' | 'decoders'> &
-    Partial<Pick<State, 'decoderPlacement' | 'reverseChannels' | 'trackOrder' | 'voltageThreshold' | 'rowHeights' | 'autoLayout' | 'deviceName' | 'moreDevices' | 'drift'>>
+    Partial<Pick<State, 'decoderPlacement' | 'reverseChannels' | 'trackOrder' | 'voltageThreshold' | 'analog' | 'rowHeights' | 'autoLayout' | 'deviceName' | 'moreDevices' | 'drift'>>
 ): Saved {
   // Store channels indexed by hardware index for backward compatibility with v1 settings.
   const byIndex: (SavedChannel | null)[] = Array.from(
@@ -131,6 +134,7 @@ export function toSaved(
     roundTenth(s.voltageThreshold) !== DEFAULT_VOLTAGE_THRESHOLD
       ? { voltageThreshold: roundTenth(s.voltageThreshold) }
       : {}),
+    ...(s.analog ? { analog: s.analog } : {}),
     channels: byIndex,
     ...(isDefaultOrder ? {} : { channelOrder: order }),
     ...(s.decoderPlacement === 'above' ? { decoderPlacement: 'above' as const } : {}),
@@ -229,7 +233,8 @@ function parseMoreDevices(v: unknown, first: unknown): MoreDevice[] {
       label: typeof d.label === 'string' ? d.label : d.name,
       channels: Math.min(DEVICE_CHANNELS, Math.floor(num(d.channels, 8))),
       samplerate: num(d.samplerate, 0),
-      voltageThreshold: num(d.voltageThreshold, DEFAULT_VOLTAGE_THRESHOLD)
+      voltageThreshold: num(d.voltageThreshold, DEFAULT_VOLTAGE_THRESHOLD),
+      ...(parseAnalog(d.analog) ? { analog: parseAnalog(d.analog) } : {})
     })
   }
   return out
@@ -255,6 +260,7 @@ export function parseSaved(text: string | null): Saved | null {
     pretrigger,
     pretriggerTime,
     voltageThreshold,
+    analog,
     channels,
     channelOrder,
     decoderPlacement,
@@ -267,6 +273,7 @@ export function parseSaved(text: string | null): Saved | null {
   const parsedDrift = isObj(drift)
     ? Object.entries(drift).filter((e): e is [string, number] => typeof e[1] === 'number' && Math.abs(e[1]) <= 1000)
     : []
+  const parsedAnalog = parseAnalog(analog)
   const parsedMore = parseMoreDevices(moreDevices, deviceId)
   const parsedOrder =
     Array.isArray(channelOrder) && channelOrder.every((n) => typeof n === 'number' && Number.isInteger(n) && n >= 0)
@@ -301,6 +308,7 @@ export function parseSaved(text: string | null): Saved | null {
     ...(parsedThreshold !== undefined && parsedThreshold !== DEFAULT_VOLTAGE_THRESHOLD
       ? { voltageThreshold: parsedThreshold }
       : {}),
+    ...(parsedAnalog ? { analog: parsedAnalog } : {}),
     channels: Array.isArray(channels) ? channels.map(parseChannel) : [],
     ...(parsedOrder ? { channelOrder: parsedOrder } : {}),
     ...(parsedPlacement ? { decoderPlacement: parsedPlacement } : {}),
@@ -446,6 +454,7 @@ export interface Fitted {
   moreDevices: MoreDevice[]
   samplerate: number
   voltageThreshold: number
+  analog: AnalogSettings | null
   channels: Channel[]
   decoderPlacement: DecoderPlacement
   reverseChannels: boolean
@@ -462,7 +471,8 @@ export function fitMoreDevice(m: MoreDevice, dev: DeviceInfo): MoreDevice {
     label: dev.name,
     channels: dev.channels,
     samplerate: dev.samplerates.includes(m.samplerate) ? m.samplerate : dev.defaultSamplerate,
-    voltageThreshold: t ? clampThreshold(m.voltageThreshold, t.min, t.max, t.step) : m.voltageThreshold
+    voltageThreshold: t ? clampThreshold(m.voltageThreshold, t.min, t.max, t.step) : m.voltageThreshold,
+    ...(m.analog ? { analog: dev.analog ? fitAnalog(m.analog, dev.analog) : null } : {})
   }
 }
 
@@ -527,6 +537,7 @@ export function fitToDevice(saved: Saved, devices: DeviceInfo[]): Fitted | null 
     moreDevices,
     samplerate: dev.samplerates.includes(saved.samplerate) ? saved.samplerate : dev.defaultSamplerate,
     voltageThreshold: fittedThreshold,
+    analog: saved.analog && dev.analog ? fitAnalog(saved.analog, dev.analog) : null,
     channels: overlayChannels(counts, saved.channels, saved.channelOrder),
     decoderPlacement: saved.decoderPlacement ?? 'below',
     reverseChannels: saved.reverseChannels ?? false,

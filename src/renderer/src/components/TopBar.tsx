@@ -22,6 +22,7 @@ import {
   Zap
 } from 'lucide-react'
 import { bridge } from '../api'
+import { AnalogChip } from './AnalogChoice'
 import {
   bufferedDurationOptions,
   clearCapture,
@@ -230,6 +231,7 @@ export function TopBar() {
           </label>
         )}
 
+        <AnalogChip busy={busy} />
         <TriggerChip />
         <AlignMenu mod={MOD.replace('+', '')} />
         <GlitchFilterChip busy={busy} />

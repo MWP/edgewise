@@ -245,15 +245,18 @@ impl Recording {
     pub fn run(mut self) {
         let unit = unitsize_for_channels(self.channels);
         let rate = self.samplerate;
-        let (mut pre_samples, mut capped) = pretrigger_samples(self.pretrigger_time, rate, unit);
+        let analog = self.capture.analog_snapshot();
+        // Memory per digital sample, with the analog samples spread over them.
+        let bytes = unit + (4.0 * analog.channel_count() as f64 / analog.timing().step).ceil() as usize;
+        let (mut pre_samples, mut capped) = pretrigger_samples(self.pretrigger_time, rate, bytes);
         let member = self.member.as_ref();
         let hunts = !self.trigger.is_empty() || self.pulse_trigger.is_some();
         // A device that fills its own memory begins with another one's trigger, unless it has conditions itself.
         let starts_late = member.is_some_and(|m| !m.streaming && !hunts && m.group.shot() != Shot::Unused);
         let follows = member.is_some_and(|m| m.group.shot() != Shot::Unused) && !starts_late;
-        let slack = ((rate as f64 * SLACK_S) as u64).min(SLACK_BYTES / unit as u64);
+        let slack = ((rate as f64 * SLACK_S) as u64).min(SLACK_BYTES / bytes as u64);
         if follows {
-            let room = PRETRIGGER_CAP_BYTES / unit as u64 - slack;
+            let room = PRETRIGGER_CAP_BYTES / bytes as u64 - slack;
             capped |= pre_samples > room;
             pre_samples = pre_samples.min(room);
         }
@@ -299,7 +302,7 @@ impl Recording {
             let mut f = feeder.borrow_mut();
             if let Some(m) = member.filter(|m| m.streaming) {
                 if !m.group.admit(m.index) {
-                    f.discard_analog();
+                    f.discard((d.len() / unit) as u64);
                     return !stop.load(Ordering::Relaxed);
                 }
                 clock.block(m.group.seconds(), (d.len() / unit) as u64);

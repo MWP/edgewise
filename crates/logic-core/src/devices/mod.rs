@@ -14,7 +14,8 @@ pub mod slogic;
 #[cfg(feature = "hardware")]
 pub mod sump;
 
-use serde::Serialize;
+use crate::engine::DeviceStart;
+use serde::{Deserialize, Serialize};
 #[cfg(feature = "hardware")]
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
@@ -27,6 +28,47 @@ pub struct VoltageThresholdSpec {
     pub max: f64,
     pub step: f64,
     pub default: f64,
+}
+
+/// Analog inputs of a streaming device. They can have a sample rate of their own.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AnalogSpec {
+    /// Names of the inputs, by number.
+    pub channels: Vec<String>,
+    /// Sample rates to choose from; 0 stands for the rate of the digital channels.
+    pub samplerates: Vec<u64>,
+    pub default_samplerate: u64,
+    /// Inputs recorded when nothing is chosen.
+    pub default_channels: Vec<u8>,
+}
+
+impl AnalogSpec {
+    /// The inputs and rate to record, checked and in order.
+    pub fn choose(&self, wanted: Option<&AnalogSettings>) -> Result<AnalogSettings, String> {
+        let Some(wanted) = wanted else {
+            return Ok(AnalogSettings { channels: self.default_channels.clone(), samplerate: self.default_samplerate });
+        };
+        let mut channels = wanted.channels.clone();
+        channels.sort_unstable();
+        channels.dedup();
+        if let Some(c) = channels.iter().find(|&&c| c as usize >= self.channels.len()) {
+            return Err(format!("There is no analog input A{c}"));
+        }
+        if !channels.is_empty() && !self.samplerates.contains(&wanted.samplerate) {
+            return Err(format!("The device has no analog sample rate of {} Hz", wanted.samplerate));
+        }
+        Ok(AnalogSettings { channels, samplerate: wanted.samplerate })
+    }
+}
+
+/// Inputs to record as analog.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AnalogSettings {
+    pub channels: Vec<u8>,
+    /// 0 = the rate of the digital channels.
+    pub samplerate: u64,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -68,13 +110,25 @@ pub struct DeviceInfo {
     /// True when this serial analyzer matches a user-paired USB serial entry.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub paired: Option<bool>,
+    /// Inputs that can be recorded as analog, on streaming devices that offer a choice.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub analog: Option<AnalogSpec>,
 }
 
 pub trait Driver: Send {
     fn channels(&self) -> usize;
+    /// Takes the settings of the next capture and refuses those the device can't do.
+    /// Called before the methods that describe the capture.
+    fn prepare(&mut self, _settings: &DeviceStart) -> Result<(), String> {
+        Ok(())
+    }
     /// Optional analog channel names streamed alongside digital channels.
     fn analog_channels(&self) -> Vec<String> {
         Vec::new()
+    }
+    /// Sample rate of the analog channels, when it isn't that of the digital ones.
+    fn analog_samplerate(&self) -> Option<u64> {
+        None
     }
     /// Optional input voltage threshold in volts (no-op for fixed-threshold hardware).
     fn set_voltage_threshold(&mut self, _volts: f64) {}
@@ -92,7 +146,8 @@ pub trait Driver: Send {
         stop: &AtomicBool,
         progress: &dyn Fn(&str),
     ) -> Result<(), String>;
-    /// Stream synchronized digital + analog samples. Defaults to digital-only `acquire`.
+    /// Stream synchronized digital + analog samples. Analog samples go to their sink before the
+    /// digital ones covering the same time. Defaults to digital-only `acquire`.
     fn acquire_mixed(
         &mut self,
         samplerate: u64,

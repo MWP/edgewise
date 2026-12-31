@@ -184,6 +184,7 @@ impl GusmanbIdentity {
             pid: None,
             serial_number: None,
             paired: None,
+            analog: None,
         }
     }
 }

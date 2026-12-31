@@ -285,6 +285,7 @@ pub fn parse_descriptor(desc: &UsbDescriptorInfo) -> Option<DeviceInfo> {
         pid: None,
         serial_number: None,
         paired: None,
+        analog: None,
     })
 }
 

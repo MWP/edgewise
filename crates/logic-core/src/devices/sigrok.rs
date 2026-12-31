@@ -344,6 +344,7 @@ pub fn device(cli: &Cli, line: &ScanLine, show: &Show) -> Option<SigrokDevice> {
             pid: None,
             serial_number: None,
             paired: None,
+            analog: None,
         },
         cli: cli.path.clone(),
         spec: line.spec.clone(),

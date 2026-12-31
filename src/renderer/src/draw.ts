@@ -114,13 +114,21 @@ export interface Frame {
   causalBottleneckHop?: number | null
   scalarStates?: Map<number, ScalarStateSpan[]> | null
   busSpans?: Map<number, BusSpan[]> | null
-  analogWaves?: Map<number, { kind: 'lod'; data: Float32Array; start: number; spp: number } | { kind: 'raw'; data: Float32Array; first: number }> | null
+  analogWaves?: Map<number, { kind: 'lod'; data: Float32Array; start: number; spp: number } | AnalogRaw> | null
   /** Range recorded so far per analog channel, for those without visible samples. */
   analogMeta?: AnalogChannelMeta[]
   /** Fixed scales by unit; other analog channels scale to what is visible. */
   analogRanges?: Record<string, [number, number]>
   /** First edge chosen while lining up devices. */
   pickedEdge?: { channel: number; sample: number } | null
+}
+
+/** Analog samples from position `start` on, `step` apart, both in digital samples of their device. */
+interface AnalogRaw {
+  kind: 'raw'
+  data: Float32Array
+  start: number
+  step: number
 }
 
 export function annKey(id: number, row: number) {
@@ -979,7 +987,7 @@ function drawAnalogTrack(
   unit: string,
   color: string,
   f: Frame,
-  aw: { kind: 'lod'; data: Float32Array; start: number; spp: number } | { kind: 'raw'; data: Float32Array; first: number } | null,
+  aw: { kind: 'lod'; data: Float32Array; start: number; spp: number } | AnalogRaw | null,
   theme: CanvasTheme
 ) {
   const pad = 8
@@ -1032,7 +1040,7 @@ function drawAnalogTrack(
           started = false
           continue
         }
-        const px = (aw.first + i - f.view.start) * invSpp
+        const px = (aw.start + i * aw.step - f.view.start) * invSpp
         const py = vy(v)
         if (!started) {
           ctx.moveTo(px, py)
@@ -1046,8 +1054,8 @@ function drawAnalogTrack(
         ctx,
         color,
         aw.data.length,
-        invSpp,
-        (i) => (aw.first + i - f.view.start) * invSpp,
+        aw.step * invSpp,
+        (i) => (aw.start + i * aw.step - f.view.start) * invSpp,
         (i) => (Number.isFinite(aw.data[i]) ? vy(aw.data[i]) : null)
       )
     } else {

@@ -13,6 +13,7 @@ import {
 } from './theme'
 import type {
   AnalogChannel,
+  AnalogSettings,
   AutoDetectResult,
   BusSpan,
   BusTrack,
@@ -225,6 +226,8 @@ export interface State {
   pretriggerTime: number
   /** Input logic voltage threshold in volts (used on hardware with programmable DACs such as SLogic16U3). */
   voltageThreshold: number
+  /** Inputs recorded as analog; `null` = the device's default. */
+  analog: AnalogSettings | null
   /** Optional pulse-width / glitch trigger condition. */
   pulseTrigger: PulseTrigger | null
   status: Status
@@ -299,6 +302,7 @@ export const useStore = create<State>(() => ({
   pretrigger: 0.1,
   pretriggerTime: 0.1,
   voltageThreshold: 1.5,
+  analog: null,
   pulseTrigger: null,
   status: {
     state: 'idle',

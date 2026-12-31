@@ -31,6 +31,15 @@ The system SHALL provide an 8-channel demo device that streams a repeating 20 ms
 - **WHEN** a capture runs on the demo device
 - **THEN** samples arrive at the selected sample rate in wall-clock time, in blocks of about 10 ms
 
+### Requirement: Choice of analog inputs
+For a device that offers a choice of analog inputs, the UI SHALL show an Analog menu to pick the inputs to record and their sample rate, in the top bar for one device and in the Device picker for each of several. The choice SHALL be kept per device and across launches. Until one is made, the device's default SHALL be used. A start with an input or rate that the device doesn't have SHALL fail with a message.
+
+Both demo devices SHALL offer their two analog signals at the digital rate, 100 kS/s, 1, 12.5 and 50 MS/s, and by default record both at the digital rate.
+
+#### Scenario: One input at a lower rate
+- **WHEN** only A1 of the demo device is chosen, at 100 kS/s, and a capture is made at 20 MS/s
+- **THEN** the capture has the 500 Hz sine as its only analog channel, with one sample for every 200 digital ones
+
 ### Requirement: Second demo device
 The system SHALL provide a second 8-channel demo device that watches the same signals with its own clock, so that captures from several devices can be tried without hardware. It SHALL start 3.7 ms into the pattern, its clock SHALL run 50 parts per million slow, and its sample rates SHALL be 1, 2, 4, 5, 10, 20 and 50 MHz, with 5 MHz as the default. It SHALL never be chosen automatically.
 

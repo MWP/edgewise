@@ -1,4 +1,5 @@
 import { bridge, engine } from './api'
+import { fitAnalog } from './analog'
 import { fmtCount, fmtRate, fmtTime } from './format'
 import {
   channelDevice,
@@ -69,6 +70,7 @@ import {
   NATIVE_DECODERS_BY_KIND,
   type AnalogChannel,
   type AnalogChannelMeta,
+  type AnalogSettings,
   type BusTrack,
   type CaptureDiffReport,
   type CausalTrace,
@@ -141,6 +143,7 @@ export function restoreSettings(saved: Saved | null) {
       pretrigger: saved.pretrigger,
       pretriggerTime: saved.pretriggerTime,
       ...(saved.voltageThreshold !== undefined ? { voltageThreshold: saved.voltageThreshold } : {}),
+      analog: saved.analog ?? null,
       decoderPlacement: saved.decoderPlacement ?? 'below',
       reverseChannels: saved.reverseChannels ?? false,
       rowHeights: saved.rowHeights ?? {},
@@ -172,7 +175,7 @@ export async function refreshDevices({ rescan = false } = {}) {
   const fitted = pendingRestore && fitToDevice(pendingRestore, list)
   pendingRestore = null
   if (fitted) {
-    const { deviceId, deviceName, moreDevices, samplerate, voltageThreshold, channels, decoderPlacement, reverseChannels, trackOrder } =
+    const { deviceId, deviceName, moreDevices, samplerate, voltageThreshold, analog, channels, decoderPlacement, reverseChannels, trackOrder } =
       fitted
     set({
       devices: list,
@@ -183,6 +186,7 @@ export async function refreshDevices({ rescan = false } = {}) {
       channelDevices: [deviceId, ...moreDevices.map((m) => m.id)],
       samplerate,
       voltageThreshold,
+      analog,
       channels,
       decoderPlacement,
       reverseChannels
@@ -240,6 +244,8 @@ export interface ChosenDevice {
   name: string
   samplerate: number
   voltageThreshold: number
+  /** Inputs recorded as analog; `null` when the device offers no choice. */
+  analog: AnalogSettings | null
   /** Missing while it isn't connected. */
   device: DeviceInfo | undefined
 }
@@ -248,14 +254,18 @@ export interface ChosenDevice {
 export function chosenDevices(): ChosenDevice[] {
   const s = get()
   if (s.deviceId === null) return []
-  const { samplerate, voltageThreshold } = s
-  return [{ id: s.deviceId, name: firstDeviceName(s), samplerate, voltageThreshold }, ...s.moreDevices].map((c) => ({
-    id: c.id,
-    name: c.name,
-    samplerate: c.samplerate,
-    voltageThreshold: c.voltageThreshold,
-    device: s.devices.find((d) => d.id === c.id && (c.id !== s.deviceId || s.deviceConnected))
-  }))
+  const { samplerate, voltageThreshold, analog } = s
+  return [{ id: s.deviceId, name: firstDeviceName(s), samplerate, voltageThreshold, analog }, ...s.moreDevices].map((c) => {
+    const device = s.devices.find((d) => d.id === c.id && (c.id !== s.deviceId || s.deviceConnected))
+    return {
+      id: c.id,
+      name: c.name,
+      samplerate: c.samplerate,
+      voltageThreshold: c.voltageThreshold,
+      analog: device?.analog ? fitAnalog(c.analog, device.analog) : null,
+      device
+    }
+  })
 }
 
 /** Adds a device to those recorded together, or takes it out. The last one can't be taken out. */
@@ -271,6 +281,7 @@ export function toggleDevice(id: string) {
       deviceName: next.name,
       samplerate: next.samplerate,
       voltageThreshold: next.voltageThreshold,
+      analog: next.analog ?? null,
       moreDevices: rest
     })
   } else if (moreDevices.some((m) => m.id === id)) {
@@ -287,8 +298,8 @@ export function toggleDevice(id: string) {
   if (get().status.samples === 0) listChosenChannels()
 }
 
-/** Sets the rate or logic threshold of one of the chosen devices. */
-export function setDeviceOption(slot: number, patch: { samplerate?: number; voltageThreshold?: number }) {
+/** Sets the rate, logic threshold or analog inputs of one of the chosen devices. */
+export function setDeviceOption(slot: number, patch: { samplerate?: number; voltageThreshold?: number; analog?: AnalogSettings }) {
   if (slot === 0) set(patch)
   else set({ moreDevices: get().moreDevices.map((m, i) => (i + 1 === slot ? { ...m, ...patch } : m)) })
 }
@@ -425,7 +436,7 @@ export async function pickEdge(channel: number, sample: number, reach: number) {
 export function selectDevice(id: string, keepOthers = false) {
   const other = get().moreDevices.find((m) => m.id === id)
   const several = get().moreDevices.length > 0 || get().channelDevices.length > 1
-  if (other) set({ samplerate: other.samplerate, voltageThreshold: other.voltageThreshold })
+  if (other) set({ samplerate: other.samplerate, voltageThreshold: other.voltageThreshold, analog: other.analog ?? null })
   if (!keepOthers) set({ moreDevices: [] })
   const { devices, deviceId: prevId, deviceConnected } = get()
   const dev = devices.find((d) => d.id === id)
@@ -451,6 +462,8 @@ export function selectDevice(id: string, keepOthers = false) {
   set({
     deviceId: id,
     ...(prevId !== id && !keepOthers ? { deviceName: other?.name ?? '' } : {}),
+    // Another device has other inputs.
+    ...(prevId !== id && !keepOthers && !other ? { analog: null } : {}),
     samplerate: rate,
     deviceConnected: true,
     devices: nextDevices,
@@ -505,6 +518,7 @@ export function resetSettings() {
     pretrigger,
     pretriggerTime,
     voltageThreshold,
+    analog: null,
     samplerate,
     pulseTrigger: null,
     overrunRetry: null
@@ -903,6 +917,7 @@ export async function startCapture() {
       ? { pulseTrigger: { ...pulseTrigger, channel: ownChannel(pulseTrigger.channel) } }
       : {}),
     ...(c.device!.voltageThreshold ? { voltageThreshold: c.voltageThreshold } : {}),
+    ...(c.analog ? { analog: c.analog } : {}),
     ...(count > 1 ? { ppm: knownDrift(get().drift, c.id, clock) } : {})
   }))
   try {

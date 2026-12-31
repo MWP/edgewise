@@ -2,7 +2,7 @@
 //! and decoder instances. All methods are cheap except where noted; heavy
 //! work runs on background threads.
 
-use crate::analog::AnalogChannelMeta;
+use crate::analog::{AnalogChannelMeta, AnalogTiming};
 use crate::analyze::{self, AnalogStats, Anomaly, AutoDetectResult, ChannelStats};
 use crate::bursts::{self, SegmentDetail, SegmentPage};
 use crate::capture::{Capture, Snapshot, MAX_CHANNELS};
@@ -48,14 +48,17 @@ pub struct StartOptions {
     /// Optional input logic threshold in volts (for hardware with programmable DACs such as SLogic16U3).
     #[serde(default)]
     pub voltage_threshold: Option<f64>,
+    /// Inputs to record as analog; the device's default when missing.
+    #[serde(default)]
+    pub analog: Option<devices::AnalogSettings>,
     /// Two or more devices to record together. Each brings its own settings, so the
     /// single-device ones above are ignored except for the pre-trigger share and time.
     #[serde(default)]
     pub devices: Vec<DeviceStart>,
 }
 
-/// One of several devices to record together.
-#[derive(Clone, Debug, Deserialize)]
+/// The settings of one device, alone or of several to record together.
+#[derive(Clone, Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DeviceStart {
     pub device_id: String,
@@ -72,9 +75,28 @@ pub struct DeviceStart {
     pub pulse_trigger: Option<PulseTrigger>,
     #[serde(default)]
     pub voltage_threshold: Option<f64>,
+    #[serde(default)]
+    pub analog: Option<devices::AnalogSettings>,
     /// Known clock error against the fastest device, in parts per million.
     #[serde(default)]
     pub ppm: f64,
+}
+
+impl StartOptions {
+    /// The settings for recording from a single device.
+    fn single(&self) -> DeviceStart {
+        DeviceStart {
+            device_id: self.device_id.clone(),
+            name: String::new(),
+            samplerate: self.samplerate,
+            sample_limit: self.sample_limit,
+            trigger: self.trigger.clone(),
+            pulse_trigger: self.pulse_trigger.clone(),
+            voltage_threshold: self.voltage_threshold,
+            analog: self.analog.clone(),
+            ppm: 0.0,
+        }
+    }
 }
 
 fn default_pre() -> f64 {
@@ -279,6 +301,9 @@ fn new_capture(driver: &dyn devices::Driver, samplerate: u64) -> (Arc<Capture>, 
     let analog = driver.analog_channels();
     if !analog.is_empty() {
         cap.set_analog_channels(analog, "V");
+        if let Some(rate) = driver.analog_samplerate() {
+            cap.set_analog_timing(AnalogTiming { step: samplerate as f64 / rate as f64, offset: 0.0 });
+        }
     }
     (cap, channels)
 }
@@ -610,6 +635,7 @@ impl Engine {
             driver.set_voltage_threshold(v);
         }
         driver.set_sample_limit(opts.sample_limit);
+        driver.prepare(&opts.single())?;
         let (cap, channels) = new_capture(&*driver, opts.samplerate);
         self.replace_capture(cap.clone());
         {
@@ -657,6 +683,7 @@ impl Engine {
             let streaming = !driver.is_buffered();
             // Streaming devices send some samples that aren't kept, so only the feeder counts those.
             driver.set_sample_limit(if streaming { 0 } else { d.sample_limit });
+            driver.prepare(d).map_err(|e| format!("{}: {e}", d.name))?;
             if driver.analog_channels().len() > ANALOG_PER_DEVICE {
                 return Err(format!("{} has too many analog channels to record with others", d.name));
             }
@@ -2229,6 +2256,7 @@ mod tests {
             pretrigger: 0.5,
             pretrigger_time: 0.01,
             voltage_threshold: None,
+            analog: None,
             devices: vec![],
         };
         e.start(opts).unwrap();
@@ -2251,6 +2279,7 @@ mod tests {
             pretrigger: 0.1,
             pretrigger_time: 0.1,
             voltage_threshold: None,
+            analog: None,
             devices: vec![],
         }
     }
@@ -2405,6 +2434,7 @@ esac"#,
             pretrigger: 0.1,
             pretrigger_time: 0.1,
             voltage_threshold: None,
+            analog: None,
             devices: vec![],
         };
         e.start(opts).unwrap();
@@ -2425,6 +2455,7 @@ esac"#,
             pretrigger: 0.1,
             pretrigger_time: 0.1,
             voltage_threshold: None,
+            analog: None,
             devices: vec![],
         };
         e.start(opts).unwrap();
@@ -2450,6 +2481,7 @@ esac"#,
             pretrigger: 0.1,
             pretrigger_time: 0.1,
             voltage_threshold: None,
+            analog: None,
             devices: vec![],
         };
         e.start(opts).unwrap();
@@ -2847,12 +2879,37 @@ $enddefinitions $end\n\
             trigger: vec![],
             pulse_trigger: None,
             voltage_threshold: None,
+            analog: None,
             ppm: 0.0,
         }
     }
 
     fn together(devices: Vec<DeviceStart>) -> StartOptions {
         StartOptions { devices, ..demo_opts(0) }
+    }
+
+    #[test]
+    fn analog_at_its_own_rate_is_measured_and_read_by_time() {
+        let analog = |samplerate| Some(devices::AnalogSettings { channels: vec![1], samplerate });
+        let e = Engine::new();
+        let first = DeviceStart { analog: analog(12_500_000), ..device("demo", "One", 20_000_000, 0.02) };
+        let second = DeviceStart { analog: analog(100_000), ..device("demo-2", "Two", 5_000_000, 0.02) };
+        e.start(StartOptions { devices: vec![first, second], ..serde_json::from_str(r#"{"deviceId":"","samplerate":1}"#).unwrap() }).unwrap();
+        wait_done(&e, Duration::from_secs(10));
+        let st = e.status();
+        assert_eq!(st.analog_channels.iter().map(|a| (a.index, a.step)).collect::<Vec<_>>(), [(0, 1.6), (16, 50.0)]);
+        for s in e.analog_stats(0, u64::MAX) {
+            assert!((s.freq_hz.unwrap() - 500.0).abs() < 1.0, "{s:?}");
+            assert!((s.mean.unwrap() - 1.65).abs() < 0.2, "{s:?}");
+        }
+        // The value read next to each sample is the one stored for that moment.
+        for (d, a) in st.analog_channels.iter().enumerate() {
+            let p = e.timeline().parts[d].clone();
+            for i in [0u64, 7, 200] {
+                let own = (a.offset + i as f64 * a.step).ceil() as u64;
+                assert_eq!(e.analog_value_at(a.index, p.at.to_axis(own)), p.snap.analog.samples(0, i, 1).first().copied());
+            }
+        }
     }
 
     #[test]

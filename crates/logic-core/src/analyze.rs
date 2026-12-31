@@ -108,12 +108,14 @@ pub struct AnalogStats {
     pub duty_pct: Option<f64>,
 }
 
-/// Measure every analog channel inside sample range `[start, end)`.
+/// Measure every analog channel inside the range `[start, end)` of digital samples.
 pub fn analog_stats(snap: &Snapshot, start: u64, end: u64) -> Vec<AnalogStats> {
     (0..snap.analog.channel_count())
         .map(|channel| {
             let mut st = AnalogStats { channel, ..Default::default() };
             let Some((min, max)) = snap.analog.range(channel, start, end) else { return st };
+            let timing = snap.analog.timing();
+            let (start, end) = timing.span(start, end);
             let sums = snap.analog.sums(channel, start, end);
             let n = sums.count as f64;
             let mean = sums.sum / n;
@@ -123,7 +125,7 @@ pub fn analog_stats(snap: &Snapshot, start: u64, end: u64) -> Vec<AnalogStats> {
             st.rms = Some((sums.squares / n).sqrt());
             st.ac_rms = Some((sums.squares / n - mean * mean).max(0.0).sqrt());
             if let Some((period, duty)) = analog_cycles(&snap.analog, channel, start, end, min, max) {
-                let period = period / snap.meta.samplerate.max(1) as f64;
+                let period = period * timing.step / snap.meta.samplerate.max(1) as f64;
                 st.freq_hz = Some(1.0 / period);
                 st.period_s = Some(period);
                 st.duty_pct = Some(duty * 100.0);
@@ -4025,9 +4027,10 @@ mod tests {
         let cap = Capture::new(1_000_000, 8);
         cap.append(&[0, 0, 1, 0, 0, 0, 0, 0]);
         cap.set_analog_channels(vec!["A0".into()], "V");
+        cap.set_analog_timing(crate::analog::AnalogTiming { step: 4.0, offset: 0.0 });
         cap.append_analog(0, &[1.5, 2.5]);
         let s = glitch_filter(&cap.snapshot(), 4).snapshot();
-        assert_eq!((s.get(2), s.analog.value_at(0, 1)), (0, Some(2.5)));
+        assert_eq!((s.get(2), s.analog.value_at(0, 5)), (0, Some(2.5)));
     }
 
     #[test]

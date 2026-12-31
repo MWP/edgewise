@@ -1,4 +1,5 @@
 import type {
+  AnalogSettings,
   Annotation,
   Anomaly,
   AutoDetectResult,
@@ -141,6 +142,7 @@ export const engine = {
     pretrigger: number
     pretriggerTime: number
     voltageThreshold?: number
+  analog?: AnalogSettings
     /** Two or more devices to record together; replaces the single-device fields. */
     devices?: DeviceStart[]
   }): Promise<void> => call('start', opts),

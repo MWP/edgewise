@@ -642,6 +642,7 @@ fn cmd_capture(args: CaptureArgs) -> Result<CliOutcome, CliError> {
             pretrigger: args.pretrigger,
             pretrigger_time: 0.1,
             voltage_threshold: args.threshold.first().copied(),
+            analog: analog_settings(&args, &dev, 0)?,
             devices: vec![],
         })
         .map_err(CliError)?;
@@ -790,6 +791,51 @@ struct SetSummaryJson {
     output: String,
 }
 
+/// What `given` says for device `d`, without the device's position.
+fn option_for<'a>(what: &str, given: &'a [String], d: usize, count: usize) -> Result<Option<&'a str>, CliError> {
+    let mut found = None;
+    for value in given {
+        let (device, value) = split_device(value, count)?;
+        if device == d && found.replace(value).is_some() {
+            return Err(CliError(format!("{what} is given twice for one device")));
+        }
+    }
+    Ok(found)
+}
+
+/// "0,4,8", "A0,A4" with letter 'A', or "none".
+fn parse_channels(s: &str, letter: char) -> Result<Vec<u8>, CliError> {
+    if s.trim().eq_ignore_ascii_case("none") {
+        return Ok(Vec::new());
+    }
+    s.split(',')
+        .map(|c| {
+            let number = c.trim().trim_start_matches([letter, letter.to_ascii_lowercase()]);
+            number.parse().map_err(|_| CliError(format!("'{}' is not a channel number", c.trim())))
+        })
+        .collect()
+}
+
+fn analog_settings(args: &CaptureArgs, dev: &DeviceInfo, d: usize) -> Result<Option<devices::AnalogSettings>, CliError> {
+    let count = args.device.len();
+    let channels = option_for("--analog", &args.analog, d, count)?;
+    let rate = option_for("--analog-rate", &args.analog_rate, d, count)?;
+    if channels.is_none() && rate.is_none() {
+        return Ok(None);
+    }
+    let Some(spec) = &dev.analog else {
+        return Err(CliError(format!("Device '{}' has no analog inputs to choose from", dev.name)));
+    };
+    let mut chosen = spec.choose(None).map_err(CliError)?;
+    if let Some(c) = channels {
+        chosen.channels = parse_channels(c, 'A')?;
+    }
+    if let Some(r) = rate {
+        chosen.samplerate = parse_rate(r)?;
+    }
+    spec.choose(Some(&chosen)).map(Some).map_err(|e| CliError(format!("{}: {e}", dev.name)))
+}
+
 /// Short, unique name for a device, as the app chooses it: "Demo device" becomes "Demo".
 fn short_device_name(full: &str, taken: &[String]) -> String {
     let words: Vec<&str> = full.split_whitespace().collect();
@@ -875,6 +921,7 @@ fn capture_together(engine: &Engine, args: CaptureArgs) -> Result<CliOutcome, Cl
             trigger: std::mem::take(&mut triggers[d]),
             pulse_trigger: pulse[d].take(),
             voltage_threshold: args.threshold.get(d).or(args.threshold.first()).copied(),
+            analog: analog_settings(&args, &dev, d)?,
             ppm: 0.0,
         });
         infos.push(dev);
@@ -896,6 +943,7 @@ fn capture_together(engine: &Engine, args: CaptureArgs) -> Result<CliOutcome, Cl
             pretrigger: args.pretrigger,
             pretrigger_time: 0.1,
             voltage_threshold: None,
+            analog: None,
             devices: starts.clone(),
         })
         .map_err(CliError)?;

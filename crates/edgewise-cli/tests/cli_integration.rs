@@ -953,3 +953,31 @@ fn a_device_that_fails_leaves_the_rest_saved() {
     assert_eq!(r.status.code(), Some(2));
     assert!(stderr_str(&r).contains("The rest was saved") && out.exists(), "{}", stderr_str(&r));
 }
+
+#[test]
+fn capture_records_analog_at_its_own_rate() {
+    let dir = TempDir::new("analog");
+    let sr = dir.join("a.sr");
+    let run = |more: &[&str], file: &Path| {
+        let file = file.to_str().unwrap().to_string();
+        run_cli(&[&["capture", "--duration", "10ms"][..], more, &["-o", &file]].concat())
+    };
+    let r = run(&["--device", "demo", "--rate", "20M", "--analog", "A1", "--analog-rate", "12.5M"], &sr);
+    assert_eq!(r.status.code(), Some(0), "stderr: {}", stderr_str(&r));
+    let snap = logic_core::formats::load_sr(&sr).unwrap().0.snapshot();
+    assert_eq!((snap.len, snap.analog.channel_count(), snap.analog.channel_len(0), snap.analog.timing().step), (200_000, 1, 125_000, 1.6));
+
+    let set = dir.join("b.ewset");
+    let two = ["--device", "demo", "--device", "demo-2"];
+    let r = run(&[&two[..], &["--analog", "none", "--analog", "2/0,1", "--analog-rate", "2/100k"]].concat(), &set);
+    assert_eq!(r.status.code(), Some(0), "stderr: {}", stderr_str(&r));
+    let analog = |file: &str| logic_core::formats::load_sr(&dir.join(file)).unwrap().0.snapshot().analog;
+    assert_eq!(analog("b - Demo.sr").channel_count(), 0);
+    assert_eq!(analog("b - Demo 2.sr").channel_len(1), 1000);
+
+    for (more, why) in [(["--analog", "5"], "no analog input A5"), (["--analog-rate", "3M"], "no analog sample rate"), (["--analog", "x"], "not a channel number")] {
+        let r = run(&[&["--device", "demo"][..], &more].concat(), &sr);
+        assert_eq!(r.status.code(), Some(2));
+        assert!(stderr_str(&r).contains(why), "{}", stderr_str(&r));
+    }
+}

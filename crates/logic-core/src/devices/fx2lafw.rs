@@ -183,6 +183,7 @@ pub fn scan(fw_dirs: &[PathBuf]) -> Vec<DeviceInfo> {
             pid: None,
             serial_number: None,
             paired: None,
+            analog: None,
         })
     })
     .collect()
