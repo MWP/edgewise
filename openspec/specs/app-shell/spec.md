@@ -37,6 +37,13 @@ The top bar SHALL offer a device picker with a rescan button, a sample-rate pick
 - **WHEN** a 1 s capture is half complete
 - **THEN** the capture button is half filled
 
+### Requirement: Top bar in narrow windows
+At every window size the app allows, the whole top bar SHALL fit inside the window. The device note and the app's name SHALL give way first, then the capture settings.
+
+#### Scenario: Smallest window
+- **WHEN** the window is 960 pixels wide
+- **THEN** every capture setting and the Start button are visible, and the window does not scroll sideways
+
 ### Requirement: Device selection
 On launch, and every 3 seconds while no capture is in progress, the UI SHALL refresh the device list. If the selected device disappears, the first listed device SHALL be selected. Selecting a device SHALL keep the current sample rate if the device supports it, and otherwise use the device's default rate. It SHALL reset the channel list if the channel count differs.
 

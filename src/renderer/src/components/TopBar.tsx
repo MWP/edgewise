@@ -170,7 +170,7 @@ export function TopBar() {
   }
 
   return (
-    <header className={`topbar ${bridge.platform === 'darwin' ? 'mac' : ''}`}>
+    <header className={`topbar capture-bar ${bridge.platform === 'darwin' ? 'mac' : ''}`}>
       <div className="brand">
         <Logo busy={busy} />
         <span>Edgewise</span>
