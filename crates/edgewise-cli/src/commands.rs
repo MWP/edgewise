@@ -590,9 +590,13 @@ fn cmd_capture(args: CaptureArgs) -> Result<CliOutcome, CliError> {
 
     let dev = resolve_device(&engine, &args.device[0], args.rescan, args.no_demo)?;
 
-    let samplerate = match args.rate.first() {
-        Some(r) => parse_rate(r)?,
-        None => dev.default_samplerate,
+    let analog = analog_settings(&args, &dev, 0)?;
+    let digital = digital_channels(&args, &dev, 0)?;
+    let samplerate = match (args.rate.first(), analog_only_rate(&dev, analog.as_ref(), digital.as_deref())?) {
+        (Some(_), Some(_)) => return Err(CliError("--rate is for digital channels. With --digital none, use --analog-rate".into())),
+        (None, Some(rate)) => rate,
+        (Some(r), None) => parse_rate(r)?,
+        (None, None) => dev.default_samplerate,
     };
 
     let mut sample_limit = match (args.samples, &args.duration) {
@@ -642,7 +646,8 @@ fn cmd_capture(args: CaptureArgs) -> Result<CliOutcome, CliError> {
             pretrigger: args.pretrigger,
             pretrigger_time: 0.1,
             voltage_threshold: args.threshold.first().copied(),
-            analog: analog_settings(&args, &dev, 0)?,
+            analog,
+            digital,
             devices: vec![],
         })
         .map_err(CliError)?;
@@ -836,6 +841,26 @@ fn analog_settings(args: &CaptureArgs, dev: &DeviceInfo, d: usize) -> Result<Opt
     spec.choose(Some(&chosen)).map(Some).map_err(|e| CliError(format!("{}: {e}", dev.name)))
 }
 
+fn digital_channels(args: &CaptureArgs, dev: &DeviceInfo, d: usize) -> Result<Option<Vec<u8>>, CliError> {
+    let Some(list) = option_for("--digital", &args.digital, d, args.device.len())? else { return Ok(None) };
+    if dev.digital_limits.is_none() {
+        return Err(CliError(format!("Device '{}' always records all its channels", dev.name)));
+    }
+    parse_channels(list, 'D').map(Some)
+}
+
+/// The rate that times a capture without digital channels, when analog has one of its own.
+fn analog_only_rate(dev: &DeviceInfo, analog: Option<&devices::AnalogSettings>, digital: Option<&[u8]>) -> Result<Option<u64>, CliError> {
+    if !digital.is_some_and(|d| d.is_empty()) {
+        return Ok(None);
+    }
+    let chosen = dev.analog.as_ref().map(|spec| spec.choose(analog)).transpose().map_err(CliError)?;
+    match chosen {
+        Some(a) if !a.channels.is_empty() => Ok((a.samplerate != 0).then_some(a.samplerate)),
+        _ => Err(CliError("--digital none needs analog inputs to record".into())),
+    }
+}
+
 /// Short, unique name for a device, as the app chooses it: "Demo device" becomes "Demo".
 fn short_device_name(full: &str, taken: &[String]) -> String {
     let words: Vec<&str> = full.split_whitespace().collect();
@@ -908,9 +933,12 @@ fn capture_together(engine: &Engine, args: CaptureArgs) -> Result<CliOutcome, Cl
         if infos.iter().any(|i| i.id == dev.id) {
             return Err(CliError(format!("Device '{}' is given twice", dev.id)));
         }
-        let samplerate = match args.rate.get(d).or(args.rate.first()) {
-            Some(r) => parse_rate(r)?,
-            None => dev.default_samplerate,
+        let analog = analog_settings(&args, &dev, d)?;
+        let digital = digital_channels(&args, &dev, d)?;
+        let samplerate = match (analog_only_rate(&dev, analog.as_ref(), digital.as_deref())?, args.rate.get(d).or(args.rate.first())) {
+            (Some(rate), _) => rate,
+            (None, Some(r)) => parse_rate(r)?,
+            (None, None) => dev.default_samplerate,
         };
         let taken: Vec<String> = starts.iter().map(|s| s.name.clone()).collect();
         starts.push(DeviceStart {
@@ -921,7 +949,8 @@ fn capture_together(engine: &Engine, args: CaptureArgs) -> Result<CliOutcome, Cl
             trigger: std::mem::take(&mut triggers[d]),
             pulse_trigger: pulse[d].take(),
             voltage_threshold: args.threshold.get(d).or(args.threshold.first()).copied(),
-            analog: analog_settings(&args, &dev, d)?,
+            analog,
+            digital,
             ppm: 0.0,
         });
         infos.push(dev);
@@ -944,6 +973,7 @@ fn capture_together(engine: &Engine, args: CaptureArgs) -> Result<CliOutcome, Cl
             pretrigger_time: 0.1,
             voltage_threshold: None,
             analog: None,
+            digital: None,
             devices: starts.clone(),
         })
         .map_err(CliError)?;

@@ -14,6 +14,7 @@ import {
   loadWebDemo,
   openDroppedFiles,
   openFile,
+  offChannels,
   pageBy,
   panBy,
   pollStatus,
@@ -40,7 +41,8 @@ import { get, set, syncSystemTheme, useStore } from './store'
 
 async function jumpEdge(forward: boolean) {
   const { hover, channels, view, plotWidth } = get()
-  const ch = hover?.channel ?? channels.find((c) => c.visible)?.index
+  const off = offChannels()
+  const ch = hover?.channel ?? channels.find((c) => c.visible && !off.includes(c.index))?.index
   if (ch === undefined) return
   const from = hover?.sample ?? view.start + (view.spp * plotWidth) / 2
   const edge = await engine.findEdge(ch, Math.round(from), forward)

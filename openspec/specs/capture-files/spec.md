@@ -44,6 +44,13 @@ The system SHALL export the current capture as a Value Change Dump with a 1 ps t
 - **WHEN** a capture at 1 MHz has a single change at sample 5
 - **THEN** the VCD has entries at `#0` and `#5000000`, and a final timestamp for the capture's length
 
+### Requirement: Channels missing from files
+Saving SHALL leave digital channels that were not recorded without a `probe<n>` entry in `.sr` metadata, as sigrok does for disabled channels, and opening such a file SHALL leave them out again. VCD files SHALL leave them out. A capture without digital channels SHALL reopen as one, and its VCD export SHALL be refused with a message that says why.
+
+#### Scenario: Saved and reopened
+- **WHEN** a capture of D0 and D7 is saved as `.sr` and reopened
+- **THEN** it again shows only D0 and D7, with the same numbers
+
 ### Requirement: File dialogs
 Open SHALL use native file dialogs filtered to `.sr` (sigrok session) and simulation waveform formats (`.fst`, `.vcd`, `.ghw`). Save SHALL use native file dialogs filtered to `.sr` or `.vcd`, with a default save name of `capture.sr` or `capture.vcd`. Cancelling a dialog SHALL do nothing.
 

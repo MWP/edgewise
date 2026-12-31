@@ -9,13 +9,21 @@ use std::time::{Duration, Instant};
 pub const ID: &str = "demo";
 const LOOP_SECS: f64 = 0.02;
 
+const RATES: [u64; 8] = [4_000_000, 8_000_000, 10_000_000, 20_000_000, 25_000_000, 50_000_000, 100_000_000, 200_000_000];
+
+/// The most digital channels at each rate. At 200 MS/s only a few fit, as on real devices whose
+/// USB link is full, and each analog channel takes room from them.
+fn limits(rates: &[u64], analog: usize) -> Vec<u8> {
+    rates.iter().map(|&r| if r >= 200_000_000 { 4 - analog as u8 } else { 8 }).collect()
+}
+
 pub fn info() -> DeviceInfo {
     DeviceInfo {
         id: ID.into(),
         name: "Demo device".into(),
         driver: "demo".into(),
         channels: 8,
-        samplerates: vec![4_000_000, 8_000_000, 10_000_000, 20_000_000, 25_000_000, 50_000_000, 100_000_000],
+        samplerates: RATES.to_vec(),
         default_samplerate: 20_000_000,
         note: Some("UART D0 · I²C D1/D2 · SPI D3–D6 · PWM D7".into()),
         missing_firmware: None,
@@ -28,17 +36,21 @@ pub fn info() -> DeviceInfo {
         pid: None,
         serial_number: None,
         paired: None,
-        analog: Some(analog_spec()),
+        analog: Some(analog_spec(&RATES)),
+        digital_limits: Some(limits(&RATES, 0)),
     }
 }
 
 /// Analog rates below, above and not in step with the digital ones.
-fn analog_spec() -> AnalogSpec {
+fn analog_spec(rates: &[u64]) -> AnalogSpec {
+    let samplerates = vec![0, 100_000, 1_000_000, 12_500_000, 50_000_000];
     AnalogSpec {
         channels: vec!["A0 (RC)".into(), "A1 (Sine)".into()],
-        samplerates: vec![0, 100_000, 1_000_000, 12_500_000, 50_000_000],
         default_samplerate: 0,
         default_channels: vec![0, 1],
+        digital: samplerates.iter().map(|_| (1..=2).map(|n| limits(rates, n)).collect()).collect(),
+        alone: vec![2; samplerates.len()],
+        samplerates,
     }
 }
 
@@ -79,7 +91,7 @@ impl AnalogFeed {
 }
 
 fn analog_names(chosen: &AnalogSettings) -> Vec<String> {
-    let names = analog_spec().channels;
+    let names = analog_spec(&[]).channels;
     chosen.channels.iter().map(|&c| names[c as usize].clone()).collect()
 }
 
@@ -87,18 +99,29 @@ fn own_rate(chosen: &AnalogSettings) -> Option<u64> {
     (chosen.samplerate != 0).then_some(chosen.samplerate)
 }
 
+/// The settings of a start, checked against what `info` says the device can do.
+fn choose(info: DeviceInfo, settings: &DeviceStart) -> Result<(AnalogSettings, u64), String> {
+    let analog = info.analog.as_ref().ok_or("No analog inputs")?.choose(settings.analog.as_ref())?;
+    let digital = info.choose_digital(settings.samplerate, &analog, settings.digital.as_deref())?;
+    Ok((analog, digital))
+}
+
+const ALL: u64 = 0xff;
+
 pub struct Demo {
     analog: AnalogSettings,
+    /// Digital channels to record, as a mask.
+    digital: u64,
 }
 
 impl Default for Demo {
     fn default() -> Self {
-        Demo { analog: default_analog() }
+        Demo { analog: default_analog(), digital: ALL }
     }
 }
 
 fn default_analog() -> AnalogSettings {
-    let spec = analog_spec();
+    let spec = analog_spec(&[]);
     AnalogSettings { channels: spec.default_channels, samplerate: spec.default_samplerate }
 }
 
@@ -118,11 +141,15 @@ pub fn is_demo(id: &str) -> bool {
     id == ID || id.starts_with("demo-")
 }
 
+const SECOND_RATES: [u64; 7] = [1_000_000, 2_000_000, 4_000_000, 5_000_000, 10_000_000, 20_000_000, 50_000_000];
+
 fn second_info() -> DeviceInfo {
     DeviceInfo {
         id: SECOND_ID.into(),
         name: "Demo device 2".into(),
-        samplerates: vec![1_000_000, 2_000_000, 4_000_000, 5_000_000, 10_000_000, 20_000_000, 50_000_000],
+        analog: Some(analog_spec(&SECOND_RATES)),
+        digital_limits: Some(limits(&SECOND_RATES, 0)),
+        samplerates: SECOND_RATES.to_vec(),
         default_samplerate: 5_000_000,
         note: Some("The same signals, with its own clock".into()),
         ..info()
@@ -151,6 +178,7 @@ pub fn open(id: &str) -> Option<Box<dyn Driver>> {
 
 struct SecondDemo {
     analog: AnalogSettings,
+    digital: u64,
     /// Fills this many samples first and sends them afterwards.
     memory: Option<u64>,
     fails_after: Option<f64>,
@@ -159,7 +187,7 @@ struct SecondDemo {
 
 impl Default for SecondDemo {
     fn default() -> Self {
-        SecondDemo { analog: default_analog(), memory: None, fails_after: None, limit: 0 }
+        SecondDemo { analog: default_analog(), digital: ALL, memory: None, fails_after: None, limit: 0 }
     }
 }
 
@@ -178,8 +206,12 @@ impl Driver for SecondDemo {
     }
 
     fn prepare(&mut self, settings: &DeviceStart) -> Result<(), String> {
-        self.analog = analog_spec().choose(settings.analog.as_ref())?;
+        (self.analog, self.digital) = choose(second_info(), settings)?;
         Ok(())
+    }
+
+    fn recorded(&self) -> Option<u64> {
+        Some(self.digital)
     }
 
     fn analog_samplerate(&self) -> Option<u64> {
@@ -230,7 +262,7 @@ impl Driver for SecondDemo {
                 std::thread::sleep(wait.min(Duration::from_millis(50)));
             }
             analog.send(sent, analog_sink);
-            if !sink(&at.iter().map(|&i| digital[i]).collect::<Vec<_>>()) || total.is_some() {
+            if !sink(&at.iter().map(|&i| digital[i] & self.digital as u8).collect::<Vec<_>>()) || total.is_some() {
                 break;
             }
             if self.fails_after.is_some_and(|s| due.as_secs_f64() >= s) {
@@ -386,8 +418,12 @@ impl Driver for Demo {
     }
 
     fn prepare(&mut self, settings: &DeviceStart) -> Result<(), String> {
-        self.analog = analog_spec().choose(settings.analog.as_ref())?;
+        (self.analog, self.digital) = choose(info(), settings)?;
         Ok(())
+    }
+
+    fn recorded(&self) -> Option<u64> {
+        Some(self.digital)
     }
 
     fn analog_samplerate(&self) -> Option<u64> {
@@ -413,7 +449,8 @@ impl Driver for Demo {
         stop: &AtomicBool,
         _progress: &dyn Fn(&str),
     ) -> Result<(), String> {
-        let buf = pattern(rate);
+        let mut buf = pattern(rate);
+        buf.iter_mut().for_each(|s| *s &= self.digital as u8);
         let mut analog = AnalogFeed::new(&self.analog, rate, None, 0.0, 0.0);
         let chunk = ((rate / 100) as usize).max(1); // 10 ms
         #[cfg(not(target_arch = "wasm32"))]
@@ -477,10 +514,28 @@ mod tests {
     }
 
     #[test]
+    fn channel_limits_are_kept() {
+        let one = AnalogSettings { channels: vec![1], samplerate: 0 };
+        let none = AnalogSettings { channels: vec![], samplerate: 0 };
+        let pick = |rate, analog: &AnalogSettings, wanted: Option<&[u8]>| info().choose_digital(rate, analog, wanted);
+        assert_eq!(pick(20_000_000, &default_analog(), None), Ok(0xff));
+        assert_eq!(pick(200_000_000, &none, None), Ok(0x0f));
+        assert_eq!(pick(200_000_000, &one, None), Ok(0x07));
+        assert_eq!(pick(200_000_000, &one, Some(&[7, 0, 3])), Ok(0x89));
+        assert!(pick(200_000_000, &one, Some(&[0, 1, 2, 3])).unwrap_err().contains("At most 3"));
+        assert_eq!(pick(200_000_000, &one, Some(&[])), Ok(0));
+        assert!(pick(20_000_000, &none, Some(&[])).is_err());
+        assert!(pick(20_000_000, &none, Some(&[8])).unwrap_err().contains("D8"));
+        let mut tight = info();
+        tight.analog.as_mut().unwrap().alone = vec![0; 5];
+        assert!(tight.choose_digital(20_000_000, &one, Some(&[])).unwrap_err().contains("At most 0 analog"));
+    }
+
+    #[test]
     fn analog_rates_leave_the_signals_in_place() {
         // The sine crosses its middle upwards every 2 ms, whatever rate it is recorded at.
         for id in [ID, SECOND_ID] {
-            for rate in analog_spec().samplerates {
+            for rate in analog_spec(&[]).samplerates {
                 let mut dev = open(id).unwrap();
                 dev.prepare(&DeviceStart { analog: Some(AnalogSettings { channels: vec![1], samplerate: rate }), ..Default::default() }).unwrap();
                 assert_eq!(dev.analog_channels(), ["A1 (Sine)"]);

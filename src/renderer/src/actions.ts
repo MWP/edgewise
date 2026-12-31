@@ -1,7 +1,7 @@
 import { bridge, engine } from './api'
-import { fitAnalog } from './analog'
+import { channelProblem, digitalChannels, fitAnalog, fmtChannels, timelineRate } from './analog'
 import { fmtCount, fmtRate, fmtTime } from './format'
-import {
+import { joinChannel,
   channelDevice,
   clockDevice,
   DEVICE_CHANNELS,
@@ -144,6 +144,7 @@ export function restoreSettings(saved: Saved | null) {
       pretriggerTime: saved.pretriggerTime,
       ...(saved.voltageThreshold !== undefined ? { voltageThreshold: saved.voltageThreshold } : {}),
       analog: saved.analog ?? null,
+      digitalOff: saved.digitalOff ?? [],
       decoderPlacement: saved.decoderPlacement ?? 'below',
       reverseChannels: saved.reverseChannels ?? false,
       rowHeights: saved.rowHeights ?? {},
@@ -175,7 +176,7 @@ export async function refreshDevices({ rescan = false } = {}) {
   const fitted = pendingRestore && fitToDevice(pendingRestore, list)
   pendingRestore = null
   if (fitted) {
-    const { deviceId, deviceName, moreDevices, samplerate, voltageThreshold, analog, channels, decoderPlacement, reverseChannels, trackOrder } =
+    const { deviceId, deviceName, moreDevices, samplerate, voltageThreshold, analog, digitalOff, channels, decoderPlacement, reverseChannels, trackOrder } =
       fitted
     set({
       devices: list,
@@ -187,6 +188,7 @@ export async function refreshDevices({ rescan = false } = {}) {
       samplerate,
       voltageThreshold,
       analog,
+      digitalOff,
       channels,
       decoderPlacement,
       reverseChannels
@@ -246,6 +248,13 @@ export interface ChosenDevice {
   voltageThreshold: number
   /** Inputs recorded as analog; `null` when the device offers no choice. */
   analog: AnalogSettings | null
+  /** The device's own digital channels to record; `null` when it always records them all. */
+  digital: number[] | null
+  digitalOff: number[]
+  /** The rate its capture is timed in: `samplerate`, or that of analog when nothing else is recorded. */
+  rate: number
+  /** Why it can't record with these settings. */
+  problem: string | null
   /** Missing while it isn't connected. */
   device: DeviceInfo | undefined
 }
@@ -254,18 +263,68 @@ export interface ChosenDevice {
 export function chosenDevices(): ChosenDevice[] {
   const s = get()
   if (s.deviceId === null) return []
-  const { samplerate, voltageThreshold, analog } = s
-  return [{ id: s.deviceId, name: firstDeviceName(s), samplerate, voltageThreshold, analog }, ...s.moreDevices].map((c) => {
+  const { samplerate, voltageThreshold, analog, digitalOff } = s
+  return [{ id: s.deviceId, name: firstDeviceName(s), samplerate, voltageThreshold, analog, digitalOff }, ...s.moreDevices].map((c) => {
     const device = s.devices.find((d) => d.id === c.id && (c.id !== s.deviceId || s.deviceConnected))
+    const analog = device?.analog ? fitAnalog(c.analog, device.analog) : null
+    const digitalOff = c.digitalOff ?? []
+    const digital = device ? digitalChannels(device, digitalOff) : null
     return {
       id: c.id,
       name: c.name,
       samplerate: c.samplerate,
       voltageThreshold: c.voltageThreshold,
-      analog: device?.analog ? fitAnalog(c.analog, device.analog) : null,
+      analog,
+      digital,
+      digitalOff,
+      rate: timelineRate(c.samplerate, analog, digital),
+      problem: device ? channelProblem(device, c.samplerate, analog, digital) : null,
       device
     }
   })
+}
+
+/** Why the chosen devices can't record with their settings; `null` when they can. */
+export function captureProblem(): string | null {
+  const chosen = chosenDevices()
+  const c = chosen.find((c) => c.problem)
+  return c ? (chosen.length > 1 ? `${c.name}: ${c.problem}` : c.problem) : null
+}
+
+/** Channels that are switched off for the next capture, by number in the whole capture. */
+export function switchedOff(): number[] {
+  return chosenDevices().flatMap((c, slot) => (c.digital ? c.digitalOff.map((ch) => joinChannel(slot, ch)) : []))
+}
+
+/**
+ * Channels without data to show: those the capture on screen didn't record, or before there is
+ * one, those switched off.
+ */
+export function offChannels(): number[] {
+  const { status, channels } = get()
+  if (status.samples === 0) return switchedOff()
+  const { recorded } = status
+  return recorded ? channels.map((c) => c.index).filter((c) => !recorded.includes(c)) : []
+}
+
+/** Chooses the digital channels a device records. Triggers on the others are removed. */
+export function setDigitalChannels(slot: number, on: number[]) {
+  const c = chosenDevices()[slot]
+  if (!c?.device) return
+  const digitalOff = Array.from({ length: c.device.channels }, (_, i) => i).filter((i) => !on.includes(i))
+  setDeviceOption(slot, { digitalOff })
+  if (get().channelDevices[slot] !== undefined && get().channelDevices[slot] !== c.id) return
+  const { channels, pulseTrigger } = get()
+  const isOff = (ch: number) => channelDevice(ch) === slot && digitalOff.includes(ownChannel(ch))
+  const lost = channels.filter((ch) => ch.trigger && isOff(ch.index)).map((ch) => ch.index)
+  if (pulseTrigger && isOff(pulseTrigger.channel)) {
+    lost.push(pulseTrigger.channel)
+    set({ pulseTrigger: null })
+  }
+  if (lost.length === 0) return
+  set({ channels: channels.map((ch) => (lost.includes(ch.index) ? { ...ch, trigger: null } : ch)) })
+  const own = [...new Set(lost.map(ownChannel))].sort((a, b) => a - b)
+  toast(`Removed the trigger on ${chosenDevices().length > 1 ? `${c.name} ` : ''}D${fmtChannels(own)}`)
 }
 
 /** Adds a device to those recorded together, or takes it out. The last one can't be taken out. */
@@ -282,6 +341,7 @@ export function toggleDevice(id: string) {
       samplerate: next.samplerate,
       voltageThreshold: next.voltageThreshold,
       analog: next.analog ?? null,
+      digitalOff: next.digitalOff ?? [],
       moreDevices: rest
     })
   } else if (moreDevices.some((m) => m.id === id)) {
@@ -298,8 +358,8 @@ export function toggleDevice(id: string) {
   if (get().status.samples === 0) listChosenChannels()
 }
 
-/** Sets the rate, logic threshold or analog inputs of one of the chosen devices. */
-export function setDeviceOption(slot: number, patch: { samplerate?: number; voltageThreshold?: number; analog?: AnalogSettings }) {
+/** Sets the rate, logic threshold or channels of one of the chosen devices. */
+export function setDeviceOption(slot: number, patch: { samplerate?: number; voltageThreshold?: number; analog?: AnalogSettings; digitalOff?: number[] }) {
   if (slot === 0) set(patch)
   else set({ moreDevices: get().moreDevices.map((m, i) => (i + 1 === slot ? { ...m, ...patch } : m)) })
 }
@@ -436,7 +496,7 @@ export async function pickEdge(channel: number, sample: number, reach: number) {
 export function selectDevice(id: string, keepOthers = false) {
   const other = get().moreDevices.find((m) => m.id === id)
   const several = get().moreDevices.length > 0 || get().channelDevices.length > 1
-  if (other) set({ samplerate: other.samplerate, voltageThreshold: other.voltageThreshold, analog: other.analog ?? null })
+  if (other) set({ samplerate: other.samplerate, voltageThreshold: other.voltageThreshold, analog: other.analog ?? null, digitalOff: other.digitalOff ?? [] })
   if (!keepOthers) set({ moreDevices: [] })
   const { devices, deviceId: prevId, deviceConnected } = get()
   const dev = devices.find((d) => d.id === id)
@@ -463,7 +523,7 @@ export function selectDevice(id: string, keepOthers = false) {
     deviceId: id,
     ...(prevId !== id && !keepOthers ? { deviceName: other?.name ?? '' } : {}),
     // Another device has other inputs.
-    ...(prevId !== id && !keepOthers && !other ? { analog: null } : {}),
+    ...(prevId !== id && !keepOthers && !other ? { analog: null, digitalOff: [] } : {}),
     samplerate: rate,
     deviceConnected: true,
     devices: nextDevices,
@@ -519,6 +579,7 @@ export function resetSettings() {
     pretriggerTime,
     voltageThreshold,
     analog: null,
+    digitalOff: [],
     samplerate,
     pulseTrigger: null,
     overrunRetry: null
@@ -904,12 +965,14 @@ export async function startCapture() {
   if (chosen.length !== count || chosen.some((c) => !c.device)) return
   listChosenChannels()
   const { channels, pulseTrigger } = get()
-  const clock = chosen[clockDevice(chosen.map((c) => c.samplerate))].id
+  const problem = captureProblem()
+  if (problem) return toast(problem)
+  const clock = chosen[clockDevice(chosen.map((c) => c.rate))].id
   const starts: DeviceStart[] = chosen.map((c, slot) => ({
     deviceId: c.id,
     name: c.name,
-    samplerate: c.samplerate,
-    sampleLimit: effectiveSampleLimit(duration, c.samplerate, c.device!.maxSamples),
+    samplerate: c.rate,
+    sampleLimit: effectiveSampleLimit(duration, c.rate, c.device!.maxSamples),
     trigger: channels
       .filter((ch) => ch.trigger && channelDevice(ch.index) === slot)
       .map((ch) => ({ channel: ownChannel(ch.index), condition: ch.trigger! })),
@@ -918,6 +981,7 @@ export async function startCapture() {
       : {}),
     ...(c.device!.voltageThreshold ? { voltageThreshold: c.voltageThreshold } : {}),
     ...(c.analog ? { analog: c.analog } : {}),
+    ...(c.digital ? { digital: c.digital } : {}),
     ...(count > 1 ? { ppm: knownDrift(get().drift, c.id, clock) } : {})
   }))
   try {
@@ -1316,7 +1380,7 @@ export function autoLayoutHeight(s: Pick<State, 'autoLayout' | 'plotHeight'>): n
 
 function currentRows(): Row[] {
   const s = get()
-  return layoutRows(s.channels, s.decoders, { ...s, fitHeight: autoLayoutHeight(s) })
+  return layoutRows(s.channels, s.decoders, { ...s, off: offChannels(), fitHeight: autoLayoutHeight(s) })
 }
 
 /** The heights to go on from when one is set by hand: with auto-layout on, those on screen. */
@@ -2266,6 +2330,7 @@ export function decoderChannels(cfg: DecoderConfig): number[] {
 
 export async function runAutoDetect() {
   if (get().status.samples === 0) return toast('Capture or open a file first')
+  if (get().status.recorded?.length === 0) return toast('This capture has no digital channels to look at')
   set({ detecting: true })
   try {
     const res = await engine.autoDetect()

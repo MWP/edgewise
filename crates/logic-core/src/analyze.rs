@@ -162,8 +162,16 @@ fn analog_cycles(analog: &AnalogSnapshot, ch: usize, start: u64, end: u64, min: 
     (deviation < mean / 4.0).then(|| (mean, high_time as f64 / total))
 }
 
-/// Compute per-channel timing & edge statistics inside sample range `[start, end)`.
+/// Compute per-channel timing & edge statistics inside sample range `[start, end)`,
+/// for the channels that were recorded.
 pub fn channel_stats(snap: &Snapshot, start: u64, end: u64) -> Vec<ChannelStats> {
+    let mut stats = all_channel_stats(snap, start, end);
+    stats.retain(|s| snap.meta.is_recorded(s.channel as usize));
+    stats
+}
+
+/// The same for every channel, so that channel numbers are positions in the list.
+fn all_channel_stats(snap: &Snapshot, start: u64, end: u64) -> Vec<ChannelStats> {
     let ch_count = snap.meta.channels;
     if snap.len == 0 || ch_count == 0 {
         return vec![];
@@ -3412,9 +3420,9 @@ pub fn auto_detect(snap: &Snapshot) -> AutoDetectResult {
 /// tie-breakers for electrically symmetric lines (`MOSI`/`MISO`, `RX`/`TX`, `TDI`/`TDO`, `DP`/`DM`).
 /// Physical signal verification always takes precedence over probe labels.
 pub fn auto_detect_with_names(snap: &Snapshot, names: &[String]) -> AutoDetectResult {
-    let channels = channel_stats(snap, 0, snap.len);
+    let channels = all_channel_stats(snap, 0, snap.len);
     if snap.len < 4 || channels.is_empty() {
-        return AutoDetectResult { channels, protocols: vec![] };
+        return AutoDetectResult { channels: channel_stats(snap, 0, snap.len), protocols: vec![] };
     }
     let ch_count = snap.meta.channels;
     let active: Vec<u8> = channels.iter().filter(|c| c.edges >= 2).map(|c| c.channel).collect();
@@ -3482,6 +3490,7 @@ pub fn auto_detect_with_names(snap: &Snapshot, names: &[String]) -> AutoDetectRe
 pub fn glitch_filter(snap: &Snapshot, min_samples: u64) -> Capture {
     let cap = Capture::new(snap.meta.samplerate, snap.meta.channels);
     cap.set_trigger(snap.meta.trigger);
+    cap.set_recorded(snap.meta.recorded);
     cap.share_analog(&snap.analog);
     if snap.len == 0 {
         return cap;
@@ -3769,7 +3778,7 @@ pub(crate) fn report_body(
         dur_ms,
         fmt_freq_short(rate)
     ));
-    md.push_str(&format!("- **Channels:** {}\n", snap.meta.channels));
+    md.push_str(&format!("- **Channels:** {}\n", snap.meta.recorded_channels().count()));
     if let Some(t) = snap.meta.trigger {
         md.push_str(&format!("- **Trigger:** sample {} ({:.3} ms)\n", t, (t as f64 / rate) * 1e3));
     }

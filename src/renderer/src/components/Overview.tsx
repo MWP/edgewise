@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { engine } from '../api'
-import { clampView, isBusy } from '../actions'
+import { clampView, isBusy, offChannels } from '../actions'
 import { channelDevice, deviceParts, ownChannel, ownView } from '../devices'
 import { fmtTime } from '../format'
 import { Refresher } from '../liveRefresh'
@@ -142,6 +142,7 @@ export function Overview() {
   const view = useStore((s) => s.view)
   const plotWidth = useStore((s) => s.plotWidth)
   const channels = useStore((s) => s.channels)
+  const offKey = useStore(() => offChannels().join())
   const markers = useStore((s) => s.markers)
   const markerRange = useStore((s) => s.markerRange)
   const resolvedTheme = useStore((s) => s.resolvedTheme)
@@ -298,7 +299,8 @@ export function Overview() {
       const bars = data.current.bars ?? document.createElement('canvas')
       bars.width = width
       bars.height = cv.height
-      drawBars(bars, cols, now.channels, window.devicePixelRatio || 1, getCanvasTheme(now.resolvedTheme))
+      const off = offChannels()
+      drawBars(bars, cols, now.channels.filter((c) => !off.includes(c.index)), window.devicePixelRatio || 1, getCanvasTheme(now.resolvedTheme))
       data.current = { ...data.current, bars, samples: status.samples }
       repaint.current()
     })
@@ -315,7 +317,7 @@ export function Overview() {
     const key = String(status.captureId)
     if (key !== data.current.key) data.current = { key, bars: null, samples: 0 }
     refresh.current?.request(isBusy(status) ? LIVE_BARS_MS : 0)
-  }, [status.captureId, status.samples, status.state, status.devices, channels, size.w, size.h, theme])
+  }, [status.captureId, status.samples, status.state, status.devices, channels, offKey, size.w, size.h, theme])
 
   const jump = (e: React.PointerEvent) => {
     if (e.buttons !== 1) return

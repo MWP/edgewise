@@ -228,6 +228,8 @@ export interface State {
   voltageThreshold: number
   /** Inputs recorded as analog; `null` = the device's default. */
   analog: AnalogSettings | null
+  /** Digital channels not to record, on devices with a choice. */
+  digitalOff: number[]
   /** Optional pulse-width / glitch trigger condition. */
   pulseTrigger: PulseTrigger | null
   status: Status
@@ -303,6 +305,7 @@ export const useStore = create<State>(() => ({
   pretriggerTime: 0.1,
   voltageThreshold: 1.5,
   analog: null,
+  digitalOff: [],
   pulseTrigger: null,
   status: {
     state: 'idle',

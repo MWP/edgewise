@@ -154,7 +154,7 @@ impl Timeline {
     pub fn channel(&self, channel: u8) -> Option<(&Part, u64)> {
         let (device, ch) = split_channel(channel);
         let part = self.parts.get(device)?;
-        ((ch as usize) < part.snap.meta.channels).then(|| (part, 1u64 << ch))
+        ((ch as usize) < part.snap.meta.channels && part.snap.meta.is_recorded(ch as usize)).then(|| (part, 1u64 << ch))
     }
 
     /// Level of `channel` at `pos`; None where its device recorded nothing.

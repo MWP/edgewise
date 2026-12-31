@@ -1,7 +1,7 @@
 //! Cross-capture "Golden vs. Suspect" structural & protocol diffing.
 
 use crate::timeline::{join_channel, Part, Placement, Timeline};
-use crate::capture::{all_channels_mask, channel_mask, Capture, Snapshot, MAX_CHANNELS};
+use crate::capture::{all_channels_mask, channel_mask, Capture, CaptureMeta, Snapshot, MAX_CHANNELS};
 use crate::decoders::{class, Annotation, DecoderConfig};
 use crate::timeline::split_channel;
 use serde::{Deserialize, Serialize};
@@ -202,6 +202,7 @@ pub struct CaptureDiffReport {
 /// acquisitions or glitch-filter changes never mutate a pinned reference.
 pub(crate) fn freeze_snapshot(snap: &Snapshot) -> Capture {
     let cap = Capture::new(snap.meta.samplerate, snap.meta.channels);
+    cap.set_recorded(snap.meta.recorded);
     cap.set_trigger(snap.meta.trigger);
     for chunk in snap.raw_chunks() {
         cap.append(chunk);
@@ -546,15 +547,21 @@ pub fn match_channels(
     cur_channels: &[String],
     cur_count: usize,
 ) -> ChannelMatchResult {
-    let n_ref = ref_count.min(MAX_CHANNELS);
-    let n_cur = cur_count.min(MAX_CHANNELS);
+    let all = |channels| CaptureMeta { channels, ..Default::default() };
+    match_recorded(ref_channels, &all(ref_count), cur_channels, &all(cur_count))
+}
+
+/// The same, leaving out channels that either capture didn't record.
+fn match_recorded(ref_channels: &[String], reference: &CaptureMeta, cur_channels: &[String], current: &CaptureMeta) -> ChannelMatchResult {
+    let n_ref = reference.channels.min(MAX_CHANNELS);
+    let n_cur = current.channels.min(MAX_CHANNELS);
     let ref_names = normalize_channel_names(ref_channels, n_ref);
     let cur_names = normalize_channel_names(cur_channels, n_cur);
     let ref_norms: Vec<String> = ref_names.iter().map(|s| s.to_ascii_lowercase()).collect();
     let cur_norms: Vec<String> = cur_names.iter().map(|s| s.to_ascii_lowercase()).collect();
 
-    let mut used_ref = [false; MAX_CHANNELS];
-    let mut used_cur = [false; MAX_CHANNELS];
+    let mut used_ref: [bool; MAX_CHANNELS] = std::array::from_fn(|c| !reference.is_recorded(c));
+    let mut used_cur: [bool; MAX_CHANNELS] = std::array::from_fn(|c| !current.is_recorded(c));
     let mut cur_to_ref = [None; MAX_CHANNELS];
     let mut ref_to_cur = [None; MAX_CHANNELS];
     let mut mappings = Vec::new();
@@ -562,7 +569,7 @@ pub fn match_channels(
     // Pass 1: non-generic custom names (prefer same index first when duplicate names exist).
     for c in 0..n_cur {
         let cn = &cur_norms[c];
-        if cn.is_empty() || is_generic_d_name(cn) {
+        if used_cur[c] || cn.is_empty() || is_generic_d_name(cn) {
             continue;
         }
         let mut found: Option<usize> = None;
@@ -717,7 +724,7 @@ pub fn render_reference(
         return None;
     }
     let width = width.clamp(1, 16_384);
-    let cm = match_channels(&ref_cap.channels, ref_snap.meta.channels, cur_channels, cur_snap.meta.channels);
+    let cm = match_recorded(&ref_cap.channels, &ref_snap.meta, cur_channels, &cur_snap.meta);
     let mut mask_ref = 0u64;
     let mut mask_cur = 0u64;
     for m in &cm.mappings {
@@ -1502,7 +1509,7 @@ pub fn compute_diff(
         return Err("Current capture is empty".to_string());
     }
 
-    let cm = match_channels(&ref_cap.channels, ref_snap.meta.channels, cur_channels, cur_snap.meta.channels);
+    let cm = match_recorded(&ref_cap.channels, &ref_snap.meta, cur_channels, &cur_snap.meta);
     let mut mask_ref = 0u64;
     let mut mask_cur = 0u64;
     for m in &cm.mappings {
@@ -1790,7 +1797,7 @@ fn pair_devices(r: &Reference, cur: &[CurrentDevice]) -> Vec<Pair> {
     }
     let pair = |(cur_i, reference): (usize, Option<usize>)| {
         let (c, d) = (&cur[cur_i], &r.devices[reference?].cap);
-        let channels = match_channels(&d.channels, d.capture.snapshot().meta.channels, &c.channels, c.part.snap.meta.channels);
+        let channels = match_recorded(&d.channels, &d.capture.snapshot().meta, &c.channels, &c.part.snap.meta);
         Some(Pair { cur: cur_i, reference: reference?, channels })
     };
     found.into_iter().enumerate().filter_map(pair).collect()
@@ -1957,6 +1964,15 @@ mod tests {
             source_label: "Golden".into(),
             from_file: false,
         }
+    }
+
+    #[test]
+    fn unrecorded_channels_are_not_compared() {
+        let meta = |recorded| CaptureMeta { channels: 4, recorded, ..Default::default() };
+        let names: Vec<String> = ["CLK", "D1", "D2", "D3"].map(String::from).to_vec();
+        let r = match_recorded(&names, &meta(Some(0b0111)), &names, &meta(Some(0b1110)));
+        assert_eq!(r.mappings.iter().map(|m| (m.ref_index, m.cur_index)).collect::<Vec<_>>(), [(1, 1), (2, 2)]);
+        assert_eq!((r.unmatched_ref, r.unmatched_cur), (vec!["CLK".to_string()], vec!["D3".to_string()]));
     }
 
     #[test]

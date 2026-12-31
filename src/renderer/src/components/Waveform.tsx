@@ -2,6 +2,7 @@ import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactElem
 import { ArrowDownRight, ArrowUpDown, ArrowUpRight, ChevronsDown, ChevronsUp, EyeOff, FolderOpen, FolderTree, GripVertical, Rows3, Sparkles, Zap } from 'lucide-react'
 import { bridge, engine } from '../api'
 import {
+  offChannels,
   autoLayoutHeight,
   addMarker,
   clearMarkers,
@@ -111,9 +112,11 @@ export function Waveform() {
   const rowHeights = useStore((s) => s.rowHeights)
   const autoLayout = useStore((s) => s.autoLayout)
   const fitHeight = useStore(autoLayoutHeight)
+  const offKey = useStore(() => offChannels().join())
+  const off = useMemo(() => (offKey ? offKey.split(',').map(Number) : []), [offKey])
   const rows = useMemo(
-    () => layoutRows(channels, decoders, { decoderPlacement, reverseChannels, trackOrder, buses, analogChannels, rowHeights, fitHeight }),
-    [channels, analogChannels, decoders, buses, decoderPlacement, reverseChannels, trackOrder, rowHeights, fitHeight]
+    () => layoutRows(channels, decoders, { off, decoderPlacement, reverseChannels, trackOrder, buses, analogChannels, rowHeights, fitHeight }),
+    [channels, off, analogChannels, decoders, buses, decoderPlacement, reverseChannels, trackOrder, rowHeights, fitHeight]
   )
   const totalH = (rows.at(-1)?.y ?? 0) + (rows.at(-1)?.h ?? 0)
 
@@ -687,7 +690,8 @@ export function Waveform() {
   const snapToEdge = async (sample: number, spp: number): Promise<number> => {
     const { channels, status } = get()
     if (status.samples === 0) return sample
-    const visible = channels.filter((c) => c.visible)
+    const off = offChannels()
+    const visible = channels.filter((c) => c.visible && !off.includes(c.index))
     const maxDist = Math.max(10 * spp, 2)
     let best = sample
     let bestDist = maxDist
@@ -953,7 +957,7 @@ export function Waveform() {
     return () => el.removeEventListener('wheel', stop)
   }, [])
 
-  const hiddenCount = channels.filter((c) => !c.visible).length + buses.filter((b) => !b.visible).length + analogChannels.filter((a) => !a.visible).length
+  const hiddenCount = channels.filter((c) => !c.visible && !off.includes(c.index)).length + buses.filter((b) => !b.visible).length + analogChannels.filter((a) => !a.visible).length
   const layoutActive = decoderPlacement === 'above' || reverseChannels || trackOrder.length > 0
   const rowKeys = rows.map(rowTrackKey)
   const dragIdx = dragKey ? rowKeys.indexOf(dragKey) : -1

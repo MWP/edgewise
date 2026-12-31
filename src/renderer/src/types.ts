@@ -68,6 +68,8 @@ export interface DeviceInfo {
   paired?: boolean
   /** Inputs that can be recorded as analog, on streaming devices that offer a choice. */
   analog?: AnalogSpec
+  /** The most digital channels at each sample rate without analog, when any set can be chosen. */
+  digitalLimits?: number[] | null
 }
 
 export interface AnalogSpec {
@@ -78,6 +80,13 @@ export interface AnalogSpec {
   defaultSamplerate: number
   /** Inputs recorded when nothing is chosen. */
   defaultChannels: number[]
+  /**
+   * With `digitalLimits`: the most digital channels next to analog, by analog rate, then number
+   * of analog channels less one, then the device's sample rates; 0 = not possible.
+   */
+  digital?: number[][][]
+  /** For each analog rate, the most analog channels; missing when they all fit. */
+  alone?: number[]
 }
 
 /** Inputs to record as analog. */
@@ -170,6 +179,8 @@ export interface DeviceStart {
   voltageThreshold?: number
   /** The device's default when missing. */
   analog?: AnalogSettings
+  /** Digital channels to record, on devices with a choice. */
+  digital?: number[]
   ppm?: number
 }
 
@@ -189,6 +200,8 @@ export interface Status {
   notice?: string | null
   /** Active non-destructive glitch filter min pulse width in samples (0 = off). */
   glitchFilter: number
+  /** Digital channels the capture recorded, when they aren't all, by number in the whole capture. */
+  recorded?: number[] | null
   /** Synchronized analog channels attached to the active capture. */
   analogChannels?: AnalogChannelMeta[]
   /** The devices of a capture from several, in the order they were chosen. */

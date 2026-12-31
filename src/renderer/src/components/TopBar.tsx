@@ -22,8 +22,9 @@ import {
   Zap
 } from 'lucide-react'
 import { bridge } from '../api'
-import { AnalogChip } from './AnalogChoice'
+import { ChannelsChip } from './ChannelChoice'
 import {
+  captureProblem, switchedOff,
   bufferedDurationOptions,
   clearCapture,
   copyDiagnosticReport,
@@ -68,6 +69,7 @@ export function TopBar() {
   const deviceConnected = useStore((s) => s.deviceConnected)
   const scanning = useStore((s) => s.scanning)
   const samplerate = useStore((s) => s.samplerate)
+  const analogTimed = useStore(() => chosenDevices().some((c) => c.rate !== c.samplerate))
   const duration = useStore((s) => s.duration)
   const voltageThreshold = useStore((s) => s.voltageThreshold)
   const missingSamplerate = useStore((s) => s.missingSamplerate)
@@ -184,7 +186,7 @@ export function TopBar() {
         {!several && (
           <label className="field">
             <span className="field-label">Sample rate</span>
-            <select value={samplerate} onChange={(e) => set({ samplerate: Number(e.target.value) })} disabled={busy}>
+            <select value={samplerate} onChange={(e) => set({ samplerate: Number(e.target.value) })} disabled={busy || analogTimed} title={analogTimed ? 'Without digital channels, the analog rate applies' : undefined}>
               {(dev?.samplerates ?? [samplerate]).map((r) => (
                 <option key={r} value={r}>
                   {fmtRate(r)}
@@ -231,7 +233,7 @@ export function TopBar() {
           </label>
         )}
 
-        <AnalogChip busy={busy} />
+        <ChannelsChip busy={busy} />
         <TriggerChip />
         <AlignMenu mod={MOD.replace('+', '')} />
         <GlitchFilterChip busy={busy} />
@@ -512,17 +514,18 @@ function CaptureButton({ busy, deviceConnected }: { busy: boolean; deviceConnect
   const rate = useStore((s) => s.samplerate)
   const maxSamples = useStore((s) => s.devices.find((d) => d.id === s.deviceId)?.maxSamples)
   const several = useStore((s) => s.moreDevices.length > 0)
-  const limit = several ? duration * status.samplerate : effectiveSampleLimit(duration, rate, maxSamples)
+  const limit = several ? duration * status.samplerate : effectiveSampleLimit(duration, busy ? status.samplerate : rate, maxSamples)
   const pct = busy && limit > 0 ? Math.min(100, (status.samples / limit) * 100) : 0
   const label =
     status.state === 'starting' ? status.message || 'Starting…' : status.state === 'waiting' ? 'Armed' : busy ? 'Stop' : 'Start'
-  const disabled = !busy && !deviceConnected
+  const problem = useStore(captureProblem)
+  const disabled = !busy && (!deviceConnected || problem !== null)
   return (
     <button
       className={`capture-btn ${busy ? 'busy' : ''} ${status.state}`}
       onClick={toggleCapture}
       disabled={disabled}
-      title={disabled ? "Device isn't connected" : 'Start / stop (Space)'}
+      title={!disabled ? 'Start / stop (Space)' : deviceConnected ? problem! : "Device isn't connected"}
     >
       <span className="capture-fill" style={{ width: `${pct}%` }} />
       <span className="capture-content">
@@ -699,7 +702,9 @@ function TriggerChip() {
   const tags = useDeviceTags()
   const nameOf = (c: { index: number; name: string }) => channelTitle(c, tags)
   const active = channels.filter((c) => c.trigger)
-  const byIndex = [...channels].sort((a, b) => a.index - b.index)
+  const offKey = useStore(() => switchedOff().join())
+  const off = offKey ? offKey.split(',').map(Number) : []
+  const byIndex = channels.filter((c) => c.trigger || !off.includes(c.index)).sort((a, b) => a.index - b.index)
   const q = filter.trim().toLowerCase()
   const filtered = q
     ? byIndex.filter((c) => nameOf(c).toLowerCase().includes(q) || `d${ownChannel(c.index)}`.includes(q))
@@ -723,7 +728,7 @@ function TriggerChip() {
   const hasTrigger = terms.length > 0
 
   const updatePulse = (patch: Partial<PulseTrigger>) => {
-    const base: PulseTrigger = pulseTrigger ?? { channel: 0, high: true, mode: 'less', durationS: 1e-6 }
+    const base: PulseTrigger = pulseTrigger ?? { channel: byIndex[0]?.index ?? 0, high: true, mode: 'less', durationS: 1e-6 }
     setPulseTrigger({ ...base, ...patch })
   }
 
@@ -771,7 +776,7 @@ function TriggerChip() {
                 type="checkbox"
                 checked={pulseTrigger !== null}
                 onChange={(e) =>
-                  setPulseTrigger(e.target.checked ? { channel: 0, high: true, mode: 'less', durationS: 1e-6 } : null)
+                  setPulseTrigger(e.target.checked ? { channel: byIndex[0]?.index ?? 0, high: true, mode: 'less', durationS: 1e-6 } : null)
                 }
               />
               <span>Pulse-width / Glitch trigger</span>

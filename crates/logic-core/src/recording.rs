@@ -370,6 +370,8 @@ impl Recording {
         };
         let progress = |m: &str| status.lock().message = m.to_string();
         let mut res = self.driver.acquire_mixed(rate, &mut sink, &mut analog_sink, stop, &progress);
+        // The link's real speed can have left room for fewer.
+        self.capture.set_recorded(self.driver.recorded());
         if let Some(m) = member {
             m.group.leave(m.index);
             if m.group.gate.lock().silent[m.index] {

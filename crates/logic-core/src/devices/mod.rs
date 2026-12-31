@@ -41,6 +41,14 @@ pub struct AnalogSpec {
     pub default_samplerate: u64,
     /// Inputs recorded when nothing is chosen.
     pub default_channels: Vec<u8>,
+    /// On devices with `digital_limits`: the most digital channels next to analog, by analog
+    /// rate, then number of analog channels less one, then the device's sample rates.
+    #[serde(default)]
+    pub digital: Vec<Vec<Vec<u8>>>,
+    /// For each analog rate, the most analog channels, whatever is recorded with them.
+    /// Empty when they all fit at every rate.
+    #[serde(default)]
+    pub alone: Vec<u8>,
 }
 
 impl AnalogSpec {
@@ -113,6 +121,48 @@ pub struct DeviceInfo {
     /// Inputs that can be recorded as analog, on streaming devices that offer a choice.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub analog: Option<AnalogSpec>,
+    /// The most digital channels at each of `samplerates` without analog, on devices that
+    /// can record any set of them. Others always record all their channels.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub digital_limits: Option<Vec<u8>>,
+}
+
+impl DeviceInfo {
+    /// The digital channels to record, as a mask: those wanted, or without a wish as many as
+    /// fit next to `analog`, from channel 0 up. Refuses what the device can't do.
+    pub fn choose_digital(&self, samplerate: u64, analog: &AnalogSettings, wanted: Option<&[u8]>) -> Result<u64, String> {
+        let all = crate::capture::all_channels_mask(self.channels);
+        let inputs = analog.channels.len();
+        let spec = self.analog.as_ref();
+        let analog_rate = spec.and_then(|s| s.samplerates.iter().position(|&r| r == analog.samplerate));
+        if let Some(&most) = spec.zip(analog_rate).and_then(|(s, r)| s.alone.get(r)).filter(|&&most| inputs > most as usize) {
+            return Err(format!("At most {most} analog channels fit at this analog rate, not {inputs}"));
+        }
+        if wanted.is_some_and(|w| w.is_empty()) {
+            return if inputs > 0 { Ok(0) } else { Err("No channels are switched on".into()) };
+        }
+        let rate = self.samplerates.iter().position(|&r| r == samplerate);
+        let limits = match (inputs, spec.zip(analog_rate)) {
+            (0, _) | (_, None) => self.digital_limits.as_ref(),
+            (n, Some((s, r))) => s.digital.get(r).and_then(|by_count| by_count.get(n - 1)),
+        };
+        let limit = limits.zip(rate).and_then(|(l, r)| l.get(r)).map_or(self.channels, |&l| l as usize);
+        if limit == 0 {
+            return Err("Too many analog channels for these rates".into());
+        }
+        let Some(wanted) = wanted else {
+            return Ok(all & crate::capture::all_channels_mask(limit));
+        };
+        if let Some(c) = wanted.iter().find(|&&c| c as usize >= self.channels) {
+            return Err(format!("There is no digital channel D{c}"));
+        }
+        let mask = wanted.iter().fold(0u64, |m, &c| m | 1 << c);
+        let count = mask.count_ones();
+        if count as usize > limit {
+            return Err(format!("At most {limit} digital channels fit at these rates, not {count}"));
+        }
+        Ok(mask)
+    }
 }
 
 pub trait Driver: Send {
@@ -128,6 +178,10 @@ pub trait Driver: Send {
     }
     /// Sample rate of the analog channels, when it isn't that of the digital ones.
     fn analog_samplerate(&self) -> Option<u64> {
+        None
+    }
+    /// Digital channels being recorded, as a mask, when they aren't all. The others read low.
+    fn recorded(&self) -> Option<u64> {
         None
     }
     /// Optional input voltage threshold in volts (no-op for fixed-threshold hardware).

@@ -143,6 +143,7 @@ export const engine = {
     pretriggerTime: number
     voltageThreshold?: number
   analog?: AnalogSettings
+  digital?: number[]
     /** Two or more devices to record together; replaces the single-device fields. */
     devices?: DeviceStart[]
   }): Promise<void> => call('start', opts),

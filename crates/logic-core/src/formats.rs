@@ -3,6 +3,19 @@
 /// Where analog samples lie, in captures that recorded them at another rate than digital ones.
 const EDGEWISE_ANALOG_ENTRY: &str = "edgewise-analog.json";
 
+#[derive(serde::Serialize, serde::Deserialize)]
+struct AnalogEntry {
+    #[serde(flatten)]
+    timing: AnalogTiming,
+    /// False when only analog channels were recorded.
+    #[serde(default = "yes")]
+    digital: bool,
+}
+
+fn yes() -> bool {
+    true
+}
+
 use crate::analog::AnalogTiming;
 use crate::capture::{all_channels_mask, unitsize_for_channels, Capture, Snapshot, MAX_CHANNELS};
 use crate::decoders::{class, Annotation};
@@ -586,7 +599,8 @@ pub fn save_sr_with_session(
         "[global]\nsigrok version=0.5.2\n\n[device 1]\ncapturefile=logic-1\ntotal probes={ch}\nsamplerate={}\ntotal analog={total_analog}\n",
         rate_string(snap.meta.samplerate)
     );
-    for i in 0..ch {
+    // sigrok treats channels without a name line as disabled.
+    for i in snap.meta.recorded_channels() {
         let name = clean_session
             .as_ref()
             .and_then(|s| s.channels.get(i))
@@ -620,8 +634,9 @@ pub fn save_sr_with_session(
         }
     }
     let timing = snap.analog.timing();
-    if total_analog > 0 && timing != AnalogTiming::default() {
-        let json = serde_json::to_vec(&timing).map_err(|x| e(&x))?;
+    let digital = snap.meta.recorded != Some(0);
+    if total_analog > 0 && (timing != AnalogTiming::default() || !digital) {
+        let json = serde_json::to_vec(&AnalogEntry { timing, digital }).map_err(|x| e(&x))?;
         zip.start_file(EDGEWISE_ANALOG_ENTRY, opts).map_err(|x| e(&x))?;
         zip.write_all(&json).map_err(|x| e(&x))?;
     }
@@ -782,6 +797,8 @@ pub fn load_sr_from_reader_with_rate_override<R: Read + std::io::Seek>(
     parts.sort();
 
     let cap = Capture::new(rate, channels);
+    let named = (0..channels.min(MAX_CHANNELS)).filter(|i| kv.contains_key(&format!("probe{}", i + 1))).fold(0u64, |m, i| m | 1 << i);
+    cap.set_recorded((named != 0).then_some(named));
     let keep = unitsize_for_channels(channels);
     const STREAM_CHUNK_TARGET: usize = 4 * 1024 * 1024;
     let chunk_bytes = (STREAM_CHUNK_TARGET / unitsize).max(1) * unitsize;
@@ -841,9 +858,14 @@ pub fn load_sr_from_reader_with_rate_override<R: Read + std::io::Seek>(
             .collect();
         cap.set_analog_channels(analog_names, "V");
         if let Ok(entry) = zip.by_name(EDGEWISE_ANALOG_ENTRY) {
-            let timing: Option<AnalogTiming> = serde_json::from_reader(entry.take(1024)).ok();
-            match timing {
-                Some(t) if t.is_valid() => cap.set_analog_timing(t),
+            let found: Option<AnalogEntry> = serde_json::from_reader(entry.take(1024)).ok();
+            match found {
+                Some(e) if e.timing.is_valid() => {
+                    cap.set_analog_timing(e.timing);
+                    if !e.digital {
+                        cap.set_recorded(Some(0));
+                    }
+                }
                 _ => return Err(format!("Opening {label}: damaged {EDGEWISE_ANALOG_ENTRY}")),
             }
         }
@@ -901,14 +923,19 @@ pub fn load_vcd(path: &Path) -> Result<(Capture, Vec<String>), String> {
     Ok((loaded.capture, loaded.channel_names))
 }
 
+const VCD_NEEDS_DIGITAL: &str = "VCD files hold only digital channels, and this capture has none. Save it as .sr instead.";
+
 pub fn export_vcd(snap: &Snapshot, names: &[String], path: &Path) -> Result<(), String> {
+    if snap.meta.recorded == Some(0) {
+        return Err(VCD_NEEDS_DIGITAL.into());
+    }
     let e = |err: &dyn std::fmt::Display| format!("Exporting {}: {err}", path.display());
     let file = std::fs::File::create(path).map_err(|x| e(&x))?;
     let mut w = std::io::BufWriter::new(file);
     let ch = snap.meta.channels;
     let id = |i: usize| (b'!' + i as u8) as char;
     let mut hdr = String::from("$version Edgewise $end\n$timescale 1 ps $end\n$scope module logic $end\n");
-    for i in 0..ch {
+    for i in snap.meta.recorded_channels() {
         let name = names.get(i).cloned().unwrap_or_else(|| format!("D{i}")).replace(' ', "_");
         hdr += &format!("$var wire 1 {} {} $end\n", id(i), name);
     }
@@ -922,7 +949,7 @@ pub fn export_vcd(snap: &Snapshot, names: &[String], path: &Path) -> Result<(), 
     let emit = |w: &mut std::io::BufWriter<std::fs::File>, i: u64, prev: Option<u64>, v: u64| {
         let t = i as u128 * 1_000_000_000_000 / rate;
         let mut s = format!("#{t}\n");
-        for c in 0..ch {
+        for c in snap.meta.recorded_channels() {
             if prev.map_or(true, |p| (p ^ v) >> c & 1 == 1) {
                 s += &format!("{}{}\n", v >> c & 1, id(c));
             }
@@ -949,6 +976,9 @@ pub fn export_vcd_timeline(t: &Timeline, names: &[Vec<String>], path: &Path) -> 
     if let [only] = &t.parts[..] {
         return export_vcd(&only.snap, &names[0], path);
     }
+    if t.parts.iter().all(|p| p.snap.meta.recorded == Some(0)) {
+        return Err(VCD_NEEDS_DIGITAL.into());
+    }
     let e = |err: &dyn std::fmt::Display| format!("Exporting {}: {err}", path.display());
     let word = |s: &str| s.split_whitespace().collect::<Vec<_>>().join("_");
     // Two characters are enough for all channels of all devices.
@@ -959,9 +989,9 @@ pub fn export_vcd_timeline(t: &Timeline, names: &[Vec<String>], path: &Path) -> 
     let mut w = std::io::BufWriter::new(std::fs::File::create(path).map_err(|x| e(&x))?);
     let mut head = String::from("$version Edgewise $end\n$timescale 1 ps $end\n");
     let mut start = String::from("#0\n");
-    for (d, p) in t.parts.iter().enumerate() {
+    for (d, p) in t.parts.iter().enumerate().filter(|(_, p)| p.snap.meta.recorded != Some(0)) {
         head += &format!("$scope module {} $end\n", word(&p.name));
-        for c in 0..p.snap.meta.channels {
+        for c in p.snap.meta.recorded_channels() {
             head += &format!("$var wire 1 {} {} $end\n", id(d, c), word(names[d].get(c).map_or("", |n| n.as_str())));
             start += &format!("x{}\n", id(d, c));
         }
@@ -982,7 +1012,7 @@ pub fn export_vcd_timeline(t: &Timeline, names: &[Vec<String>], path: &Path) -> 
         }
         let len = p.snap.len;
         let (value, before) = (if i < len { p.snap.get(i) } else { 0 }, if i > 0 && i < len { Some(p.snap.get(i - 1)) } else { None });
-        for c in 0..p.snap.meta.channels {
+        for c in p.snap.meta.recorded_channels() {
             if before.map_or(true, |b| (b ^ value) >> c & 1 == 1) {
                 let level = if i == len { 'x' } else if value >> c & 1 == 1 { '1' } else { '0' };
                 s += &format!("{level}{}\n", id(d, c));
@@ -1095,6 +1125,51 @@ pub fn export_annotations_json(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn channels_that_were_not_recorded_stay_marked() {
+        let cap = Capture::new(1_000_000, 16);
+        cap.append(&[0x11, 0x00, 0x00, 0x10]);
+        cap.set_recorded(Some(0x1011));
+        let names: Vec<String> = (0..16).map(|i| format!("N{i}")).collect();
+        let path = std::env::temp_dir().join("edgewise-recorded-roundtrip.sr");
+        save_sr(&cap.snapshot(), &names, &path).unwrap();
+        let (back, got) = load_sr(&path).unwrap();
+        let mut zip = zip::ZipArchive::new(std::fs::File::open(&path).unwrap()).unwrap();
+        let mut meta = String::new();
+        zip.by_name("metadata").unwrap().read_to_string(&mut meta).unwrap();
+        std::fs::remove_file(&path).ok();
+        let snap = back.snapshot();
+        assert_eq!((snap.meta.channels, snap.meta.recorded, snap.get(0), snap.get(1)), (16, Some(0x1011), 0x11, 0x1000));
+        assert!(meta.contains("total probes=16") && meta.contains("probe13=N12\n") && !meta.contains("probe2="), "{meta}");
+        assert_eq!((got[12].as_str(), got[1].as_str()), ("N12", "D1"));
+
+        let path = std::env::temp_dir().join("edgewise-recorded.vcd");
+        export_vcd(&snap, &names, &path).unwrap();
+        let vcd = std::fs::read_to_string(&path).unwrap();
+        std::fs::remove_file(&path).ok();
+        assert_eq!(vcd.matches("$var").count(), 3, "{vcd}");
+
+        cap.set_recorded(Some(0xffff));
+        assert_eq!(cap.snapshot().meta.recorded, None);
+    }
+
+    #[test]
+    fn analog_only_captures_stay_analog_only() {
+        let cap = Capture::new(50_000_000, 16);
+        cap.set_recorded(Some(0));
+        cap.append(&[0; 6]);
+        cap.set_analog_channels(vec!["A4".into()], "V");
+        cap.append_analog(0, &[1.0, 2.0, 3.0]);
+        let path = std::env::temp_dir().join("edgewise-analog-only.sr");
+        save_sr(&cap.snapshot(), &[], &path).unwrap();
+        let snap = load_sr(&path).unwrap().0.snapshot();
+        std::fs::remove_file(&path).ok();
+        assert_eq!((snap.meta.recorded, snap.len, snap.analog.samples(0, 0, 9)), (Some(0), 3, vec![1.0, 2.0, 3.0]));
+        let vcd = std::env::temp_dir().join("edgewise-analog-only.vcd");
+        assert!(export_vcd(&snap, &[], &vcd).unwrap_err().contains("only digital"));
+        assert!(!vcd.exists());
+    }
 
     #[test]
     fn sr_roundtrip() {

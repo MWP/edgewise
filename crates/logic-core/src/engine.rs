@@ -51,6 +51,10 @@ pub struct StartOptions {
     /// Inputs to record as analog; the device's default when missing.
     #[serde(default)]
     pub analog: Option<devices::AnalogSettings>,
+    /// Digital channels to record, on devices with `digital_limits`; as many as fit when missing.
+    /// With none, the capture is timed at the analog rate, which `samplerate` must then be.
+    #[serde(default)]
+    pub digital: Option<Vec<u8>>,
     /// Two or more devices to record together. Each brings its own settings, so the
     /// single-device ones above are ignored except for the pre-trigger share and time.
     #[serde(default)]
@@ -77,6 +81,8 @@ pub struct DeviceStart {
     pub voltage_threshold: Option<f64>,
     #[serde(default)]
     pub analog: Option<devices::AnalogSettings>,
+    #[serde(default)]
+    pub digital: Option<Vec<u8>>,
     /// Known clock error against the fastest device, in parts per million.
     #[serde(default)]
     pub ppm: f64,
@@ -94,6 +100,7 @@ impl StartOptions {
             pulse_trigger: self.pulse_trigger.clone(),
             voltage_threshold: self.voltage_threshold,
             analog: self.analog.clone(),
+            digital: self.digital.clone(),
             ppm: 0.0,
         }
     }
@@ -133,6 +140,8 @@ pub struct Status {
     pub notice: Option<String>,
     /// Active non-destructive glitch filter minimum pulse width in samples (0 = off).
     pub glitch_filter: u64,
+    /// Digital channels the capture recorded, when they aren't all, by number in the whole capture.
+    pub recorded: Option<Vec<u8>>,
     /// Synchronized analog channels attached to the active capture.
     pub analog_channels: Vec<AnalogChannelMeta>,
     /// Each device of a capture from several devices; empty for a single one.
@@ -298,6 +307,7 @@ impl Acquisition {
 fn new_capture(driver: &dyn devices::Driver, samplerate: u64) -> (Arc<Capture>, usize) {
     let channels = driver.channels();
     let cap = Arc::new(Capture::new(samplerate, channels));
+    cap.set_recorded(driver.recorded());
     let analog = driver.analog_channels();
     if !analog.is_empty() {
         cap.set_analog_channels(analog, "V");
@@ -306,6 +316,16 @@ fn new_capture(driver: &dyn devices::Driver, samplerate: u64) -> (Arc<Capture>, 
         }
     }
     (cap, channels)
+}
+
+/// Refuses a trigger on a channel that won't be recorded.
+fn check_trigger(driver: &dyn devices::Driver, trigger: &[TriggerTerm], pulse: Option<&PulseTrigger>) -> Result<(), String> {
+    let Some(mask) = driver.recorded() else { return Ok(()) };
+    let used = trigger.iter().map(|t| t.channel).chain(pulse.map(|p| p.channel));
+    match used.into_iter().find(|&c| c < 64 && mask >> c & 1 == 0) {
+        Some(c) => Err(format!("The trigger uses D{c}, which isn't being recorded")),
+        None => Ok(()),
+    }
 }
 
 enum DecoderSource {
@@ -636,6 +656,7 @@ impl Engine {
         }
         driver.set_sample_limit(opts.sample_limit);
         driver.prepare(&opts.single())?;
+        check_trigger(&*driver, &opts.trigger, opts.pulse_trigger.as_ref())?;
         let (cap, channels) = new_capture(&*driver, opts.samplerate);
         self.replace_capture(cap.clone());
         {
@@ -683,7 +704,7 @@ impl Engine {
             let streaming = !driver.is_buffered();
             // Streaming devices send some samples that aren't kept, so only the feeder counts those.
             driver.set_sample_limit(if streaming { 0 } else { d.sample_limit });
-            driver.prepare(d).map_err(|e| format!("{}: {e}", d.name))?;
+            driver.prepare(d).and_then(|()| check_trigger(&*driver, &d.trigger, d.pulse_trigger.as_ref())).map_err(|e| format!("{}: {e}", d.name))?;
             if driver.analog_channels().len() > ANALOG_PER_DEVICE {
                 return Err(format!("{} has too many analog channels to record with others", d.name));
             }
@@ -786,6 +807,10 @@ impl Engine {
         st.decoding = self.decoders.lock().values().any(|d| d.busy.load(Ordering::Relaxed));
         st.decode_gen = self.decode_gen.load(Ordering::Relaxed);
         st.glitch_filter = self.glitch_filter_samples.load(Ordering::Relaxed);
+        st.recorded = t.parts.iter().any(|p| p.snap.meta.recorded.is_some()).then(|| {
+            let each = |(d, p): (usize, &Part)| p.snap.meta.recorded_channels().map(|c| join_channel(d, c as u8)).collect::<Vec<_>>();
+            t.parts.iter().enumerate().flat_map(each).collect()
+        });
         st.analog_channels = t
             .parts
             .iter()
@@ -2257,6 +2282,7 @@ mod tests {
             pretrigger_time: 0.01,
             voltage_threshold: None,
             analog: None,
+            digital: None,
             devices: vec![],
         };
         e.start(opts).unwrap();
@@ -2280,6 +2306,7 @@ mod tests {
             pretrigger_time: 0.1,
             voltage_threshold: None,
             analog: None,
+            digital: None,
             devices: vec![],
         }
     }
@@ -2435,6 +2462,7 @@ esac"#,
             pretrigger_time: 0.1,
             voltage_threshold: None,
             analog: None,
+            digital: None,
             devices: vec![],
         };
         e.start(opts).unwrap();
@@ -2456,6 +2484,7 @@ esac"#,
             pretrigger_time: 0.1,
             voltage_threshold: None,
             analog: None,
+            digital: None,
             devices: vec![],
         };
         e.start(opts).unwrap();
@@ -2482,6 +2511,7 @@ esac"#,
             pretrigger_time: 0.1,
             voltage_threshold: None,
             analog: None,
+            digital: None,
             devices: vec![],
         };
         e.start(opts).unwrap();
@@ -2880,12 +2910,44 @@ $enddefinitions $end\n\
             pulse_trigger: None,
             voltage_threshold: None,
             analog: None,
+            digital: None,
             ppm: 0.0,
         }
     }
 
     fn together(devices: Vec<DeviceStart>) -> StartOptions {
         StartOptions { devices, ..demo_opts(0) }
+    }
+
+    #[test]
+    fn only_the_chosen_channels_are_recorded() {
+        let e = Engine::new();
+        let first = DeviceStart { digital: Some(vec![0, 7]), ..device("demo", "One", 20_000_000, 0.02) };
+        let second = DeviceStart { digital: Some(vec![]), samplerate: 100_000, sample_limit: 2_000, analog: Some(devices::AnalogSettings { channels: vec![1], samplerate: 100_000 }), ..device("demo-2", "Two", 5_000_000, 0.02) };
+        e.start(together(vec![first, second])).unwrap();
+        let st = wait_done(&e, Duration::from_secs(10));
+        assert_eq!(st.recorded, Some(vec![0, 7]));
+        assert_eq!(e.channel_stats(0, u64::MAX).iter().map(|s| s.channel).collect::<Vec<_>>(), [0, 7]);
+        assert_eq!((st.devices[1].samplerate, st.analog_channels.last().unwrap().step), (100_000, 1.0));
+        assert_eq!((e.timeline().level(1, 100), e.timeline().level(64, 100)), (None, None));
+        assert!(e.timeline().level(0, 100).is_some());
+
+        // The filter keeps the choice, and a capture of everything says nothing.
+        e.set_glitch_filter(4);
+        assert_eq!(e.status().recorded, Some(vec![0, 7]));
+        e.start(together(vec![device("demo", "One", 20_000_000, 0.01), device("demo-2", "Two", 5_000_000, 0.01)])).unwrap();
+        assert_eq!(wait_done(&e, Duration::from_secs(10)).recorded, None);
+    }
+
+    #[test]
+    fn triggers_need_a_recorded_channel() {
+        let e = Engine::new();
+        let start = |d: DeviceStart| e.start(together(vec![d, device("demo-2", "Two", 5_000_000, 0.01)])).unwrap_err();
+        let on = |channel| vec![TriggerTerm { channel, condition: crate::trigger::Condition::Rising }];
+        let base = DeviceStart { digital: Some(vec![0, 7]), ..device("demo", "One", 20_000_000, 0.01) };
+        assert_eq!(start(DeviceStart { trigger: on(3), ..base.clone() }), "One: The trigger uses D3, which isn't being recorded");
+        let none = start(DeviceStart { digital: Some(vec![]), analog: Some(devices::AnalogSettings { channels: vec![], samplerate: 0 }), ..base });
+        assert_eq!(none, "One: No channels are switched on");
     }
 
     #[test]

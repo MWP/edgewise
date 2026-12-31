@@ -64,6 +64,11 @@ pub struct CaptureArgs {
     #[arg(long, value_name = "VOLTS")]
     pub threshold: Vec<f64>,
 
+    /// Digital channels to record, e.g. 0,4,8,12, on devices with a choice (default: as many as fit,
+    /// from 0 up), or "none" to record only analog. With several devices: 2/0,4
+    #[arg(long, value_name = "CHANNELS")]
+    pub digital: Vec<String>,
+
     /// Inputs to record as analog, e.g. 0,4,8 or "none" (default: chosen by the device).
     /// With several devices, put the device's position first: 2/0,4
     #[arg(long, value_name = "CHANNELS")]

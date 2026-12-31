@@ -32,13 +32,26 @@ The system SHALL provide an 8-channel demo device that streams a repeating 20 ms
 - **THEN** samples arrive at the selected sample rate in wall-clock time, in blocks of about 10 ms
 
 ### Requirement: Choice of analog inputs
-For a device that offers a choice of analog inputs, the UI SHALL show an Analog menu to pick the inputs to record and their sample rate, in the top bar for one device and in the Device picker for each of several. The choice SHALL be kept per device and across launches. Until one is made, the device's default SHALL be used. A start with an input or rate that the device doesn't have SHALL fail with a message.
+For a device that offers a choice of analog inputs, the UI SHALL show a menu to pick the inputs to record and their sample rate, in the top bar for one device and in the Device picker for each of several. The choice SHALL be kept per device and across launches. Until one is made, the device's default SHALL be used. A start with an input or rate that the device doesn't have SHALL fail with a message.
 
 Both demo devices SHALL offer their two analog signals at the digital rate, 100 kS/s, 1, 12.5 and 50 MS/s, and by default record both at the digital rate.
 
 #### Scenario: One input at a lower rate
 - **WHEN** only A1 of the demo device is chosen, at 100 kS/s, and a capture is made at 20 MS/s
 - **THEN** the capture has the 500 Hz sine as its only analog channel, with one sample for every 200 digital ones
+
+### Requirement: Choice of digital channels
+For a device that can record any set of its digital channels but not always all of them, the same menu SHALL switch each channel on or off and show how many fit next to the chosen analog inputs at the chosen rates. With more switched on, or no channel at all, Start SHALL be disabled and give the reason; the system SHALL NOT switch channels off by itself. At the limit, the remaining channels SHALL NOT be selectable. The choice SHALL be kept per device and across launches. Switching off a channel that has a trigger SHALL remove the trigger and tell the user. Without digital channels, the analog rate SHALL time the capture and the digital sample rate SHALL be disabled.
+
+The first demo device SHALL offer 200 MS/s, where four digital channels fit, less one for each analog input. At their other rates both demo devices SHALL record all eight.
+
+#### Scenario: Too many channels
+- **WHEN** the demo device is set to 200 MS/s with all channels on
+- **THEN** Start is disabled with the text "8 digital channels on, 2 possible at 200 MS/s", and one click keeps the lowest two
+
+#### Scenario: Analog only
+- **WHEN** all digital channels are off and both analog inputs are recorded at 1 MS/s
+- **THEN** the capture is timed at 1 MS/s and only the analog tracks are shown
 
 ### Requirement: Second demo device
 The system SHALL provide a second 8-channel demo device that watches the same signals with its own clock, so that captures from several devices can be tried without hardware. It SHALL start 3.7 ms into the pattern, its clock SHALL run 50 parts per million slow, and its sample rates SHALL be 1, 2, 4, 5, 10, 20 and 50 MHz, with 5 MHz as the default. It SHALL never be chosen automatically.

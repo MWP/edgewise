@@ -981,3 +981,37 @@ fn capture_records_analog_at_its_own_rate() {
         assert!(stderr_str(&r).contains(why), "{}", stderr_str(&r));
     }
 }
+
+#[test]
+fn capture_records_only_the_chosen_channels() {
+    let dir = TempDir::new("digital");
+    let run = |more: &[&str], file: &Path| {
+        let file = file.to_str().unwrap().to_string();
+        run_cli(&[&["capture", "--duration", "10ms"][..], more, &["-o", &file]].concat())
+    };
+    let load = |file: &str| logic_core::formats::load_sr(&dir.join(file)).unwrap().0.snapshot();
+    let r = run(&["--device", "demo", "--rate", "200M", "--digital", "D0,D7", "--analog", "1"], &dir.join("a.sr"));
+    assert_eq!(r.status.code(), Some(0), "stderr: {}", stderr_str(&r));
+    assert_eq!((load("a.sr").len, load("a.sr").meta.recorded), (2_000_000, Some(0x81)));
+
+    let r = run(&["--device", "demo", "--digital", "none", "--analog-rate", "100k"], &dir.join("b.sr"));
+    assert_eq!(r.status.code(), Some(0), "stderr: {}", stderr_str(&r));
+    let snap = load("b.sr");
+    assert_eq!((snap.meta.samplerate, snap.len, snap.meta.recorded, snap.analog.channel_len(1)), (100_000, 1000, Some(0), 1000));
+
+    let two = ["--device", "demo", "--device", "demo-2", "--digital", "2/3"];
+    let r = run(&two, &dir.join("c.ewset"));
+    assert_eq!(r.status.code(), Some(0), "stderr: {}", stderr_str(&r));
+    assert_eq!((load("c - Demo.sr").meta.recorded, load("c - Demo 2.sr").meta.recorded), (None, Some(0b1000)));
+
+    for (more, why) in [
+        (&["--rate", "200M", "--digital", "0,1,2,3"][..], "At most 2 digital channels"),
+        (&["--digital", "none", "--analog", "none"], "needs analog inputs"),
+        (&["--digital", "none", "--analog-rate", "100k", "--rate", "1M"], "use --analog-rate"),
+        (&["--digital", "0", "--trigger", "3=rising"], "The trigger uses D3"),
+    ] {
+        let r = run(&[&["--device", "demo"][..], more].concat(), &dir.join("d.sr"));
+        assert_eq!(r.status.code(), Some(2));
+        assert!(stderr_str(&r).contains(why), "{}", stderr_str(&r));
+    }
+}

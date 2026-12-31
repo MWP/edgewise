@@ -32,7 +32,7 @@
 //!   `stalled_here > 0` if no hop has completed samples.
 
 use crate::capture::{Snapshot, MAX_CHANNELS};
-use crate::timeline::{join_channel, Timeline};
+use crate::timeline::{join_channel, split_channel, Timeline};
 use crate::contracts::EdgeKind;
 use crate::decoders::{class, parse_byte_token_with_dec, Annotation, DecoderConfig, Format};
 use serde::{Deserialize, Serialize};
@@ -686,10 +686,16 @@ fn extract_gpio_events(
     truncated_stage: &mut bool,
 ) -> Vec<StageEvent> {
     if t.channel(channel).is_none() {
+        let (device, own) = split_channel(channel);
+        let missing = t.part(device).is_some_and(|p| (own as usize) < p.snap.meta.channels);
         let ch_cap = t.part(0).map_or(0, |p| p.snap.meta.channels);
         push_warning(
             warnings,
-            format!("Channel D{channel} out of range for capture ({ch_cap} channels)."),
+            if missing {
+                format!("Channel {} was not recorded.", t.label(channel))
+            } else {
+                format!("Channel D{channel} out of range for capture ({ch_cap} channels).")
+            },
         );
         return Vec::new();
     }

@@ -483,6 +483,20 @@ pub struct CaptureMeta {
     pub channels: usize,
     pub unitsize: usize,
     pub trigger: Option<u64>,
+    /// Channels that were recorded, as a mask; `None` when they all were. The others read low.
+    #[serde(default)]
+    pub recorded: Option<u64>,
+}
+
+impl CaptureMeta {
+    pub fn is_recorded(&self, channel: usize) -> bool {
+        self.recorded.is_none_or(|m| m >> channel & 1 == 1)
+    }
+
+    /// The numbers of the recorded channels.
+    pub fn recorded_channels(&self) -> impl Iterator<Item = usize> + '_ {
+        (0..self.channels.min(MAX_CHANNELS)).filter(|&c| self.is_recorded(c))
+    }
 }
 
 /// Append `bytes` to a chunk list, building summaries as it goes; returns the
@@ -522,13 +536,20 @@ impl Capture {
         let unitsize = unitsize_for_channels(channels);
         Capture {
             state: Mutex::new(State {
-                meta: CaptureMeta { samplerate, channels, unitsize, trigger: None },
+                meta: CaptureMeta { samplerate, channels, unitsize, trigger: None, recorded: None },
                 chunks: Arc::default(),
                 origin: 0,
                 len: 0,
                 analog: Arc::new(AnalogStore::new()),
             }),
         }
+    }
+
+    /// Say which channels hold data. A mask of all of them is the same as `None`.
+    pub fn set_recorded(&self, mask: Option<u64>) {
+        let meta = &mut self.state.lock().meta;
+        let all = all_channels_mask(meta.channels);
+        meta.recorded = mask.map(|m| m & all).filter(|&m| m != all);
     }
 
     pub fn set_analog_channels(&self, names: Vec<String>, unit: &str) {

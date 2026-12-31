@@ -5097,28 +5097,50 @@ input[type='checkbox'] {
   font-size: 11px;
   color: var(--muted);
 }
-.device-analog {
+.device-channels {
   flex-basis: 100%;
 }
-.device-analog .popover-title {
+.device-channels .popover-title {
   margin-top: 8px;
 }
-.device-settings .analog-grid input {
+.device-settings .chan-grid input {
   flex: none;
   width: auto;
   min-width: 0;
 }
-.analog-grid {
+.chan-grid {
   display: grid;
   grid-template-columns: repeat(4, 1fr);
   gap: 6px 10px;
   margin: 8px 0 10px;
   font-size: 11.5px;
 }
-.analog-grid.wide {
+.chan-grid.wide {
   grid-template-columns: repeat(2, 1fr);
 }
-.analog-grid label,
+.chan-grid span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.chan-grid label {
+  min-width: 0;
+}
+.chan-actions {
+  display: flex;
+  gap: 12px;
+  margin-bottom: 10px;
+}
+.chan-effect {
+  margin-top: 8px;
+  font-size: 11px;
+  color: var(--muted);
+}
+.chan-effect.invalid,
+.chip.invalid {
+  color: var(--danger-text);
+}
+.chan-grid label,
 .analog-rate {
   display: flex;
   align-items: center;

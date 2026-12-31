@@ -119,6 +119,13 @@ Analog channels SHALL be able to have a sample rate of their own, lower or highe
 - **WHEN** such a capture is saved as `.sr` and reopened
 - **THEN** the analog samples have the same values and times
 
+### Requirement: Channels that were not recorded
+A capture SHALL know which digital channels its devices recorded. The others SHALL have no row and count neither in the overview nor in statistics, protocol detection, comparisons, contracts and pipelines. Before there is a capture, channels that are switched off SHALL have no row either.
+
+#### Scenario: Two of eight channels
+- **WHEN** only D0 and D7 are recorded
+- **THEN** the view shows D0 and D7, and the statistics list only those two
+
 ### Requirement: Captures end before memory runs out
 A streaming capture SHALL be limited by the computer's memory, not by a smaller fixed amount. When less than a reserve is left available (a sixteenth of the memory, between 1 and 4 GiB, or `EDGEWISE_MEMORY_RESERVE_MB`), the system SHALL stop the capture, keep everything recorded and tell the user why it stopped.
 

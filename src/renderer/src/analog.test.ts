@@ -5,8 +5,18 @@ vi.mock('./api', () => ({
   engine: { start: vi.fn(async () => {}), status: vi.fn(), listDevices: vi.fn() }
 }))
 
-import { chosenDevices, resetSettings, selectDevice, setDeviceOption, startCapture, toggleDevice } from './actions'
-import { fitAnalog, fmtChannels, parseAnalog } from './analog'
+import {
+  captureProblem,
+  chosenDevices,
+  offChannels,
+  resetSettings,
+  selectDevice,
+  setDeviceOption,
+  setDigitalChannels,
+  startCapture,
+  toggleDevice
+} from './actions'
+import { channelProblem, digitalLimit, fitAnalog, fmtChannels, parseAnalog } from './analog'
 import { engine } from './api'
 import { fitToDevice, parseSaved, toSaved } from './settings'
 import { useStore } from './store'
@@ -77,5 +87,73 @@ describe('analog inputs', () => {
     expect(back.moreDevices[0].analog).toEqual({ channels: [1], samplerate: 100_000 })
     expect(parseAnalog({ channels: 'x', samplerate: 1 })).toBeNull()
     expect(toSaved(useStore.getInitialState())).not.toHaveProperty('analog')
+  })
+})
+
+describe('choice of digital channels', () => {
+  const count = (n: number) => [n, 8]
+  const fewer = dev('fewer', {
+    analog: { ...spec, digital: [1, 2].map((r) => [3, 2, 0].map((n) => count(Math.max(0, n - r + 1)))), alone: [3, 2] },
+    digitalLimits: [4, 8]
+  })
+  const channels = Array.from({ length: 8 }, (_, index) => ({ ...useStore.getInitialState().channels[0], index, name: `D${index}`, trigger: null, visible: true }))
+
+  beforeEach(() => {
+    vi.mocked(engine.start).mockClear()
+    vi.mocked(engine.status).mockResolvedValue(useStore.getInitialState().status)
+    useStore.setState({ ...useStore.getInitialState(), devices: [fewer, mixed, plain], deviceId: 'fewer', samplerate: 20_000_000, channels, channelDevices: ['fewer'] })
+  })
+
+  it('says how many fit and why a choice does not', () => {
+    const analog = (n: number, samplerate = 0) => ({ channels: [0, 1, 2].slice(0, n), samplerate })
+    expect([digitalLimit(fewer, 1_000_000, null), digitalLimit(fewer, 1_000_000, analog(1)), digitalLimit(plain, 1_000_000, null)]).toEqual([4, 3, null])
+    expect(channelProblem(fewer, 1_000_000, analog(0), [0, 1, 2, 3, 4])).toBe('5 digital channels on, 4 possible at 1 MS/s')
+    expect(channelProblem(fewer, 1_000_000, analog(3), [0])).toContain('Too many analog')
+    expect(channelProblem(fewer, 1_000_000, analog(3), [])).toBeNull()
+    expect(channelProblem(fewer, 1_000_000, analog(3, 100_000), [])).toBe('3 analog channels on, 2 possible at 100 kS/s')
+    expect(channelProblem(fewer, 1_000_000, analog(0), [])).toContain('at least one')
+  })
+
+  it('starts with the channels that are on, and not at all when they do not fit', async () => {
+    setDeviceOption(0, { samplerate: 1_000_000, analog: { channels: [], samplerate: 0 } })
+    expect(captureProblem()).toContain('4 possible')
+    await startCapture()
+    expect(engine.start).not.toHaveBeenCalled()
+    setDigitalChannels(0, [1, 6])
+    await startCapture()
+    expect(vi.mocked(engine.start).mock.calls[0][0]).toMatchObject({ digital: [1, 6], samplerate: 1_000_000 })
+  })
+
+  it('times a capture of only analog at the analog rate', async () => {
+    setDeviceOption(0, { analog: { channels: [1], samplerate: 100_000 } })
+    setDigitalChannels(0, [])
+    useStore.setState({ duration: 2 })
+    await startCapture()
+    expect(vi.mocked(engine.start).mock.calls[0][0]).toMatchObject({ digital: [], samplerate: 100_000, sampleLimit: 200_000 })
+  })
+
+  it('removes triggers on channels that are switched off', () => {
+    useStore.setState({ channels: channels.map((c) => ({ ...c, trigger: c.index < 2 ? 'rising' : null })), pulseTrigger: { channel: 3, high: true, mode: 'less', durationS: 1e-6 } })
+    setDigitalChannels(0, [1, 2])
+    expect(useStore.getState().channels.filter((c) => c.trigger).map((c) => c.index)).toEqual([1])
+    expect(useStore.getState().pulseTrigger).toBeNull()
+  })
+
+  it('hides what is switched off, or once there is a capture what it did not record', () => {
+    setDigitalChannels(0, [0, 1, 2, 3, 4, 5])
+    expect(offChannels()).toEqual([6, 7])
+    useStore.setState({ status: { ...useStore.getState().status, samples: 10, channels: 8, recorded: [0, 1] } })
+    expect(offChannels()).toEqual([2, 3, 4, 5, 6, 7])
+    useStore.setState({ status: { ...useStore.getState().status, recorded: null } })
+    expect(offChannels()).toEqual([])
+  })
+
+  it('is remembered and moves along with its device', () => {
+    toggleDevice('mixed')
+    setDigitalChannels(0, [2])
+    const saved = parseSaved(JSON.stringify(toSaved(useStore.getState())))!
+    expect(fitToDevice(saved, [fewer, mixed, plain])!.digitalOff).toEqual([0, 1, 3, 4, 5, 6, 7])
+    toggleDevice('fewer')
+    expect(useStore.getState().digitalOff).toEqual([])
   })
 })

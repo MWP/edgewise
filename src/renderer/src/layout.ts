@@ -20,6 +20,8 @@ export type Row =
   | { kind: 'decoder'; dec: DecoderInst; row: number; label: string; y: number; h: number; stackDepth: number }
 
 export interface LayoutOptions {
+  /** Channels without data, which get no row. */
+  off?: number[]
   decoderPlacement?: DecoderPlacement
   reverseChannels?: boolean
   trackOrder?: string[]
@@ -241,7 +243,8 @@ function autoLayoutItems(
  * When a custom `trackOrder` is provided, visible rows follow that interleaved order and any newly
  * added or previously unplaced rows are inserted next to their automatic anchor.
  */
-export function layoutRows(channels: Channel[], decoders: DecoderInst[], opts: LayoutOptions = {}): Row[] {
+export function layoutRows(allChannels: Channel[], decoders: DecoderInst[], opts: LayoutOptions = {}): Row[] {
+  const channels = opts.off?.length ? allChannels.filter((c) => !opts.off!.includes(c.index)) : allChannels
   const decoderPlacement = opts.decoderPlacement ?? 'below'
   const reverseChannels = opts.reverseChannels ?? false
   const trackOrder = opts.trackOrder ?? []

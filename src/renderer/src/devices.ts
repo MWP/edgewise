@@ -9,6 +9,7 @@ export const DEVICE_ANALOG = 16
 
 export const channelDevice = (channel: number) => Math.floor(channel / DEVICE_CHANNELS)
 export const ownChannel = (channel: number) => channel % DEVICE_CHANNELS
+export const joinChannel = (device: number, own: number) => device * DEVICE_CHANNELS + own
 export const analogDevice = (channel: number) => Math.floor(channel / DEVICE_ANALOG)
 export const ownAnalog = (channel: number) => channel % DEVICE_ANALOG
 
@@ -52,6 +53,8 @@ export interface MoreDevice {
   voltageThreshold: number
   /** Inputs recorded as analog; the device's default when missing. */
   analog?: AnalogSettings | null
+  /** The device's own digital channels that are switched off. */
+  digitalOff?: number[]
 }
 
 const MAX_NAME = 16

@@ -1,4 +1,5 @@
-import type { AnalogSettings, AnalogSpec } from './types'
+import { fmtRate } from './format'
+import type { AnalogSettings, AnalogSpec, DeviceInfo } from './types'
 
 /** Settings the device knows: its own inputs, ascending, and one of its rates. Its defaults when nothing was chosen. */
 export function fitAnalog(analog: AnalogSettings | null | undefined, spec: AnalogSpec): AnalogSettings {
@@ -26,4 +27,50 @@ export function fmtChannels(channels: number[]): string {
     i = j + 1
   }
   return parts.join(', ')
+}
+
+type Dev = Pick<DeviceInfo, 'analog' | 'digitalLimits' | 'samplerates' | 'channels'>
+
+/**
+ * The most digital channels the device can record next to `analog`; 0 when it can't record
+ * them at all, `null` when it always records all its channels.
+ */
+export function digitalLimit(dev: Dev, samplerate: number, analog: AnalogSettings | null): number | null {
+  if (!dev.digitalLimits) return null
+  const rate = dev.samplerates.indexOf(samplerate)
+  if (!dev.analog || !analog?.channels.length) return dev.digitalLimits[rate] ?? 0
+  return dev.analog.digital?.[dev.analog.samplerates.indexOf(analog.samplerate)]?.[analog.channels.length - 1]?.[rate] ?? 0
+}
+
+/** Digital channels to record, ascending; `null` when the device always records them all. */
+export function digitalChannels(dev: Dev, off: number[]): number[] | null {
+  if (!dev.digitalLimits) return null
+  return Array.from({ length: dev.channels }, (_, i) => i).filter((i) => !off.includes(i))
+}
+
+/** The rate a capture is timed in: the digital one, or without digital channels the analog one. */
+export function timelineRate(samplerate: number, analog: AnalogSettings | null, digital: number[] | null): number {
+  return digital?.length === 0 && analog?.channels.length ? analog.samplerate || samplerate : samplerate
+}
+
+/** Why these settings can't be recorded; `null` when they can. */
+export function channelProblem(dev: Dev, samplerate: number, analog: AnalogSettings | null, digital: number[] | null): string | null {
+  const limit = digitalLimit(dev, samplerate, analog)
+  if (limit === null || digital === null) return null
+  const inputs = analog?.channels.length ?? 0
+  const on = digital.length
+  if (on === 0 && inputs === 0) return 'Switch on at least one channel'
+  const alone = analog && dev.analog?.alone?.[dev.analog.samplerates.indexOf(analog.samplerate)]
+  if (typeof alone === 'number' && inputs > alone) {
+    const rate = fmtRate(analog!.samplerate || samplerate)
+    return alone === 0 ? `Analog at ${rate} is too fast for this connection` : `${inputs} analog channels on, ${alone} possible at ${rate}`
+  }
+  if (on === 0) return null
+  if (limit === 0) return 'Too many analog channels for these rates. Use fewer, or lower a rate'
+  return on > limit ? `${on} digital channels on, ${limit} possible at ${fmtRate(samplerate)}` : null
+}
+
+/** Reads a saved list of switched-off channels. */
+export function parseOff(v: unknown): number[] {
+  return Array.isArray(v) ? v.filter((c): c is number => Number.isInteger(c) && c >= 0 && c < 64) : []
 }
