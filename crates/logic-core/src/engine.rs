@@ -620,9 +620,6 @@ impl Engine {
         if let Some(d) = devs.iter().enumerate().find_map(|(i, d)| devs[..i].iter().any(|e| e.device_id == d.device_id).then_some(d)) {
             return Err(format!("{} is selected twice", d.name));
         }
-        if devs.iter().any(|d| !d.trigger.is_empty() || d.pulse_trigger.is_some()) {
-            return Err("Triggers work with one device only".into());
-        }
         // Opened before anything is replaced, so that a missing device leaves the last capture alone.
         let mut drivers = Vec::new();
         for d in &devs {
@@ -639,7 +636,11 @@ impl Engine {
             drivers.push((driver, streaming));
         }
         let stops: Vec<Arc<AtomicBool>> = devs.iter().map(|_| Arc::default()).collect();
-        let group = Arc::new(Group::new(drivers.iter().map(|d| d.1).collect(), stops.clone()));
+        let group = Arc::new(Group::new(
+            drivers.iter().map(|d| d.1).collect(),
+            devs.iter().map(|d| !d.trigger.is_empty() || d.pulse_trigger.is_some()).collect(),
+            stops.clone(),
+        ));
         let mut parts = Vec::new();
         let mut runs = Vec::new();
         for (index, ((d, (driver, streaming)), stop)) in devs.into_iter().zip(drivers).zip(stops).enumerate() {
@@ -658,7 +659,7 @@ impl Engine {
                 pretrigger_time: opts.pretrigger_time,
                 status,
                 stop,
-                member: Some(Member { group: group.clone(), index, began: part.began.clone(), streaming }),
+                member: Some(Member { group: group.clone(), index, began: part.began.clone(), streaming, ppm: d.ppm }),
             });
             parts.push(part);
         }
@@ -2668,9 +2669,32 @@ $enddefinitions $end\n\
     }
 
     #[test]
+    fn a_trigger_on_one_device_starts_all() {
+        let e = Engine::new();
+        // D5 rises every 20 ms.
+        for hunter in 0..2 {
+            let mut devs = vec![device(devices::demo::ID, "Main", 4_000_000, 0.1), device(devices::demo::SECOND_ID, "Second", 1_000_000, 0.1)];
+            devs[hunter].trigger = vec![TriggerTerm { channel: 5, condition: crate::trigger::Condition::Rising }];
+            e.start(StartOptions { pretrigger: 0.02, ..together(devs) }).unwrap();
+            let st = wait_done(&e, Duration::from_secs(10));
+            assert_eq!((st.state, st.notice.clone()), (AcqState::Done, None));
+            assert_eq!((st.devices[0].samples, st.devices[1].samples), (400_000, 100_000));
+            // The trigger lies on the rising edge of the device that fired.
+            let (t, ch) = (e.timeline(), (hunter * 64 + 5) as u8);
+            let at = st.trigger.unwrap();
+            assert_eq!((t.level(ch, at), t.level(ch, at - 4)), (Some(true), Some(false)));
+            let d = &st.devices[hunter];
+            assert!(at as f64 - d.start <= 0.02 * d.samples as f64 * d.step + 4.0);
+            assert_eq!(t.parts.iter().filter(|p| p.snap.meta.trigger.is_some()).count(), 1);
+            assert!(st.devices[1].offset.abs() < 0.03 * 4e6, "{}", st.devices[1].offset);
+            assert_eq!(e.timeline().parts[1 - hunter].snap.analog.channel_len(0), st.devices[1 - hunter].samples);
+        }
+    }
+
+    #[test]
     fn a_silent_device_is_left_out() {
         let stops: Vec<Arc<AtomicBool>> = vec![Arc::default(), Arc::default()];
-        let g = Group::new(vec![true, true], stops.clone());
+        let g = Group::new(vec![true, true], vec![false, false], stops.clone());
         assert!(!g.admit(0) && !g.admit(0));
         g.pretend_waiting();
         assert!(!g.admit(0), "the block that ends the wait is dropped");

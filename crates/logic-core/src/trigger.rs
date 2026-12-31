@@ -163,6 +163,12 @@ pub struct Feeder {
     analog_written: Vec<u64>,
     prev: Option<u64>,
     trigger_at: Option<u64>,
+    /// Waits for a trigger on another device.
+    follows: bool,
+    /// Samples kept in the ring beyond `pre_samples`.
+    slack: usize,
+    seen: u64,
+    start: u64,
 }
 
 impl Feeder {
@@ -200,6 +206,10 @@ impl Feeder {
             analog_written: Vec::new(),
             prev: None,
             trigger_at: None,
+            follows: false,
+            slack: 0,
+            seen: 0,
+            start: 0,
         }
     }
 
@@ -238,13 +248,14 @@ impl Feeder {
         }
     }
 
-    fn flush_analog_triggered(&mut self, trigger_in_block: usize, digital_written_after: u64) {
+    /// Hands over the analog samples from stream index `start` on.
+    fn flush_analog_triggered(&mut self, start: u64, digital_written_after: u64) {
         for ch in 0..self.analog_pending.len() {
-            let skip_samples = (self.analog_rings[ch].len() + trigger_in_block).saturating_sub(self.pre_samples);
+            // The ring ends where the staged block begins.
+            let skip = (start + self.analog_rings[ch].len() as u64).saturating_sub(self.seen) as usize;
             let mut combined: Vec<f32> = self.analog_rings[ch].drain(..).collect();
             combined.extend(self.analog_pending[ch].drain(..));
-            let skip = skip_samples.min(combined.len());
-            let slice = &combined[skip..];
+            let slice = &combined[skip.min(combined.len())..];
             let room = digital_written_after.saturating_sub(self.analog_written[ch]) as usize;
             let take = slice.len().min(room);
             if take > 0 {
@@ -255,7 +266,7 @@ impl Feeder {
     }
 
     fn push_analog_ring(&mut self, max_digital_n: usize) {
-        let pre_samples = self.pre_samples;
+        let keep = self.pre_samples + self.slack;
         for ch in 0..self.analog_pending.len() {
             let pending = &mut self.analog_pending[ch];
             if pending.is_empty() {
@@ -265,7 +276,7 @@ impl Feeder {
             let ring = &mut self.analog_rings[ch];
             ring.extend(pending.drain(..take));
             pending.clear();
-            let excess = ring.len().saturating_sub(pre_samples);
+            let excess = ring.len().saturating_sub(keep);
             ring.drain(..excess);
         }
     }
@@ -276,7 +287,7 @@ impl Feeder {
     }
 
     pub fn armed(&self) -> bool {
-        self.masks.is_some() || self.pulse.is_some()
+        self.masks.is_some() || self.pulse.is_some() || self.follows
     }
 
     #[inline]
@@ -296,8 +307,9 @@ impl Feeder {
     /// window no longer reaches.
     fn buffer(&mut self, data: &[u8]) {
         self.ring_len += append_chunks(&mut self.ring, self.unit, data) as usize;
+        let keep = self.pre_samples + self.slack;
         let mut stale = 0;
-        while stale < self.ring.len() && self.ring_len - self.ring[stale].len() >= self.pre_samples {
+        while stale < self.ring.len() && self.ring_len - self.ring[stale].len() >= keep {
             self.ring_len -= self.ring[stale].len();
             stale += 1;
         }
@@ -309,10 +321,22 @@ impl Feeder {
         if !self.armed() {
             let more = self.write(data);
             self.flush_analog_direct(self.written);
+            self.seen += (data.len() / self.unit) as u64;
             return more;
         }
-        let n = data.len() / self.unit;
-        for i in 0..n {
+        match self.find(data, 0) {
+            Some(i) => self.fire(data, self.seen + i as u64, true),
+            None => self.hold(data),
+        }
+    }
+
+    /// Index in `data`, not before `from`, at which this device's own conditions are met.
+    /// A search has to go on where the last one ended.
+    pub fn find(&mut self, data: &[u8], from: usize) -> Option<usize> {
+        if self.masks.is_none() && self.pulse.is_none() {
+            return None;
+        }
+        for i in from..data.len() / self.unit {
             let v = self.sample(data, i);
             let mask_ok = match self.masks {
                 Some(m) => match self.prev {
@@ -327,27 +351,79 @@ impl Feeder {
             };
             self.prev = Some(v);
             if mask_ok && pulse_ok {
-                self.masks = None;
-                self.pulse = None;
-                let cut = i * self.unit;
-                self.buffer(&data[..cut]);
-                // Keep the last `pre_samples` of the ring; the capture starts that far from its end.
-                let at = self.ring_len.min(self.pre_samples);
-                let origin = self.ring_len - at;
-                self.ring_len = 0;
-                self.trigger_at = Some(at as u64);
-                self.capture.set_trigger(Some(at as u64));
-                self.capture.adopt(std::mem::take(&mut self.ring), origin);
-                // pre_samples is below the limit, so there is room for the rest.
-                self.written = at as u64;
-                let more = self.write(&data[cut..]);
-                self.flush_analog_triggered(i, self.written);
-                return more;
+                return Some(i);
             }
         }
+        None
+    }
+
+    /// Keeps a block in the ring while waiting.
+    pub fn hold(&mut self, data: &[u8]) -> bool {
+        let n = data.len() / self.unit;
         self.buffer(&data[..n * self.unit]);
         self.push_analog_ring(n);
+        self.seen += n as u64;
         true
+    }
+
+    /// Starts the capture for a trigger at stream index `at`, which may lie in the ring or in `data`
+    /// but not after it. `own` is false when another device triggered.
+    pub fn fire(&mut self, data: &[u8], at: u64, own: bool) -> bool {
+        self.masks = None;
+        self.pulse = None;
+        self.follows = false;
+        let cut = at.saturating_sub(self.seen) as usize * self.unit;
+        self.buffer(&data[..cut]);
+        let ring_end = at.max(self.seen);
+        let ring_start = ring_end - self.ring_len as u64;
+        // Whole chunks are dropped from the ring, but the analog rings hold no more than this.
+        let held = self.seen.saturating_sub((self.pre_samples + self.slack) as u64);
+        let start = at.saturating_sub(self.pre_samples as u64).max(ring_start).max(held);
+        let before = at.saturating_sub(start);
+        self.trigger_at = Some(before);
+        if own {
+            self.capture.set_trigger(Some(before));
+        }
+        self.start = start;
+        self.ring_len = 0;
+        let ring = std::mem::take(&mut self.ring);
+        let origin = (start - ring_start) as usize;
+        let kept = ring_end - start;
+        if self.limit > 0 && kept > self.limit {
+            // Another device triggered so long ago that the ring holds more than the whole capture.
+            let mut skip = origin * self.unit;
+            for c in &ring {
+                let b = c.bytes();
+                if skip < b.len() {
+                    self.write(&b[skip..]);
+                }
+                skip = skip.saturating_sub(b.len());
+            }
+        } else {
+            self.capture.adopt(ring, origin);
+            self.written = kept;
+        }
+        let more = self.write(&data[cut..]);
+        self.flush_analog_triggered(start, self.written);
+        self.seen += (data.len() / self.unit) as u64;
+        more
+    }
+
+    /// Lets another device's trigger start this capture too. `slack` more samples are kept, as
+    /// this device's data may be ahead of the one that triggers.
+    pub fn follow_others(&mut self, slack: usize) {
+        self.follows = true;
+        self.slack = slack;
+    }
+
+    /// Samples received so far.
+    pub fn seen(&self) -> u64 {
+        self.seen
+    }
+
+    /// Index of the first kept one among the samples received.
+    pub fn start(&self) -> u64 {
+        self.start
     }
 
     #[cfg(test)]
@@ -404,6 +480,35 @@ mod tests {
         assert!((s2.analog.value_at(0, 19).unwrap() - 79.0).abs() < 1e-6);
         assert_eq!(s2.get(4) & 1, 0);
         assert_eq!(s2.get(5) & 1, 1);
+    }
+
+    #[test]
+    fn another_devices_trigger_cuts_in_the_ring_the_block_or_later() {
+        let ramp = |n: std::ops::Range<u64>| n.map(|v| (v % 251) as u8).collect::<Vec<u8>>();
+        // (trigger index, limit, first kept sample)
+        for (at, limit, first) in [(1_000u64, 400u64, 900u64), (2_050, 400, 1_950), (1_000, 3_000, 250), (20, 400, 100), (1_000, 40, 990)] {
+            let cap = Arc::new(Capture::new(1000, 8));
+            cap.set_analog_channels(vec!["A0".into()], "V");
+            let mut f = Feeder::new(cap.clone(), 1, limit, &[], 0.25, 0);
+            f.follow_others(1_800);
+            assert!(f.armed());
+            let mut feed = |r: std::ops::Range<u64>, fire: bool| {
+                f.stage_analog(0, &r.clone().map(|v| v as f32).collect::<Vec<_>>());
+                if fire { f.fire(&ramp(r), at, false) } else if f.armed() { f.hold(&ramp(r)) } else { f.push(&ramp(r)) }
+            };
+            assert!(feed(0..1_000, false) && feed(1_000..2_000, false));
+            let mut more = feed(2_000..2_100, true);
+            let mut next = 2_100;
+            while more {
+                more = feed(next..next + 100, false);
+                next += 100;
+            }
+            let s = cap.snapshot();
+            assert_eq!((s.len, s.meta.trigger), (limit, None));
+            assert_eq!(s.samples(0, 5), ramp(first..first + 5).iter().map(|&v| v as u64).collect::<Vec<_>>(), "trigger at {at}");
+            assert_eq!(s.get(limit - 1), ramp(first + limit - 1..first + limit)[0] as u64);
+            assert_eq!((s.analog.channel_len(0), s.analog.value_at(0, 0), s.analog.value_at(0, limit - 1)), (limit, Some(first as f32), Some((first + limit - 1) as f32)));
+        }
     }
 
     #[test]

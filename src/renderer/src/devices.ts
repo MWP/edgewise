@@ -159,3 +159,13 @@ export function rememberDrift(drift: Drift, id: string, clock: string, ppm: numb
 export function clockDevice(rates: number[]): number {
   return rates.indexOf(Math.max(...rates))
 }
+
+/** Conditions of one device must all be met; between devices, any one device is enough. */
+export function triggerSummary(terms: { channel: number; text: string }[]): string {
+  const byDevice = new Map<number, string[]>()
+  for (const t of terms) {
+    const d = channelDevice(t.channel)
+    byDevice.set(d, [...(byDevice.get(d) ?? []), t.text])
+  }
+  return [...byDevice.values()].map((v) => v.join(' & ')).join(' or ')
+}

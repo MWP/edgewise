@@ -46,7 +46,7 @@ import {
   toast,
   toggleCapture
 } from '../actions'
-import { ownChannel } from '../devices'
+import { ownChannel, triggerSummary } from '../devices'
 import { fmtFreq, fmtRate, fmtTime } from '../format'
 import { pairedSerialKey } from '../settings'
 import { channelTitle, DURATIONS, set, setTheme, useDeviceTags, useStore } from '../store'
@@ -687,7 +687,10 @@ function TriggerChip() {
   const pretriggerTime = useStore((s) => s.pretriggerTime)
   const pulseTrigger = useStore((s) => s.pulseTrigger)
   // "Until stopped" has no length to take a percentage of, so it keeps a time instead.
-  const untilStopped = useStore((s) => s.duration === 0 && !s.devices.find((d) => d.id === s.deviceId)?.maxSamples)
+  const untilStopped = useStore(
+    (s) => s.duration === 0 && [s.deviceId, ...s.moreDevices.map((m) => m.id)].some((id) => !s.devices.find((d) => d.id === id)?.maxSamples)
+  )
+  const several = useStore((s) => s.moreDevices.length > 0)
   const [open, setOpen] = useState(false)
   const [filter, setFilter] = useState('')
   const ref = useRef<HTMLDivElement>(null)
@@ -710,12 +713,12 @@ function TriggerChip() {
     return () => window.removeEventListener('mousedown', close)
   }, [open])
 
-  const summaryParts = active.map((c) => `${nameOf(c)} ${COND_LABEL[c.trigger!].split(' ')[0]}`)
+  const terms = active.map((c) => ({ channel: c.index, text: `${nameOf(c)} ${COND_LABEL[c.trigger!].split(' ')[0]}` }))
   if (pulseTrigger) {
     const ch = nameOf(channels.find((c) => c.index === pulseTrigger.channel) ?? { index: pulseTrigger.channel, name: `D${ownChannel(pulseTrigger.channel)}` })
-    summaryParts.push(`${ch} ${pulseTrigger.high ? 'H' : 'L'}${pulseTrigger.mode === 'less' ? '<' : '>'}${fmtTime(pulseTrigger.durationS)}`)
+    terms.push({ channel: pulseTrigger.channel, text: `${ch} ${pulseTrigger.high ? 'H' : 'L'}${pulseTrigger.mode === 'less' ? '<' : '>'}${fmtTime(pulseTrigger.durationS)}` })
   }
-  const hasTrigger = summaryParts.length > 0
+  const hasTrigger = terms.length > 0
 
   const updatePulse = (patch: Partial<PulseTrigger>) => {
     const base: PulseTrigger = pulseTrigger ?? { channel: 0, high: true, mode: 'less', durationS: 1e-6 }
@@ -727,11 +730,12 @@ function TriggerChip() {
       <span className="field-label">Trigger</span>
       <button className={`chip ${hasTrigger ? 'on' : ''}`} onClick={() => setOpen(!open)}>
         <Zap size={12} />
-        {!hasTrigger ? 'None' : summaryParts.join(' & ')}
+        {!hasTrigger ? 'None' : triggerSummary(terms)}
       </button>
       {open && (
         <div className="popover">
-          <div className="popover-title">Trigger when all match</div>
+          <div className="popover-title">{several ? 'Trigger when all of one device match' : 'Trigger when all match'}</div>
+          {several && <div className="hint">The first device whose conditions are met starts the capture on all of them.</div>}
           {byIndex.length > 16 && (
             <input
               className="trig-filter"

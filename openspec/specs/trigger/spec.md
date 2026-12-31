@@ -23,6 +23,23 @@ When several channels have conditions, the trigger SHALL fire on the first sampl
 - **WHEN** only level conditions are set and the very first sample already satisfies them
 - **THEN** the trigger fires on that first sample
 
+### Requirement: Triggers with several devices
+When several devices record together, conditions MAY be set on any of them. The conditions on one device SHALL all have to hold at once, and the first device whose conditions are met SHALL start the capture on all devices. Conditions SHALL count only from when every streaming device records, so that each holds the moment of the trigger. Each device SHALL then keep the same stretch of time around that moment, as closely as the arrival of its samples tells, and the trigger position SHALL be the sample of the device that fired. The trigger summary SHALL join conditions of one device by "&" and those of different devices by "or".
+
+A device that fills its own memory SHALL start when another device triggers and hold nothing from before that; with conditions of its own it SHALL start at once. If every device with conditions ends without meeting them, the capture SHALL end on all devices with a message.
+
+#### Scenario: Trigger on the second device
+- **WHEN** two devices record 100 ms with 10% pre-trigger and only the second has a condition
+- **THEN** both hold 100 ms that begin about 10 ms before the event, and the time origin is the second device's triggering sample
+
+#### Scenario: Conditions on both
+- **WHEN** both devices have a condition and the first device's is met first
+- **THEN** the capture starts then, whatever happens on the second device
+
+#### Scenario: Triggering device is unplugged
+- **WHEN** the only device with a condition fails while waiting
+- **THEN** the other devices stop too, and a message says that no device was left that could trigger
+
 ### Requirement: Pre-trigger retention
 While waiting, the system SHALL keep the most recent samples in a buffer. With a sample limit, the buffer SHALL hold the pre-trigger fraction of the limit (clamped to between 0 and 0.99). With no limit, the buffer SHALL hold the pre-trigger time's worth of samples at the capture's sample rate (clamped to between 0 and 1 s), up to a fixed memory cap. When the pre-trigger time would need more memory than the cap at the capture's sample rate and channel count, the buffer SHALL hold as many samples as the cap allows, and when the trigger fires the app SHALL tell the user how much time before the trigger was kept. When the trigger fires, the buffered samples SHALL become the start of the capture, and the trigger position SHALL be recorded as the index of the triggering sample.
 

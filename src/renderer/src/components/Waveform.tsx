@@ -72,7 +72,7 @@ const NO_TRIGGER_HINT = [
 
 const triggerHint = (c: TriggerCondition | null) =>
   c
-    ? [`Trigger: ${TRIGGER_NAME[c]}, ${TRIGGER_HINT[c]}.`, 'All conditions set on channels must hold at once.', 'Click to change.']
+    ? [`Trigger: ${TRIGGER_NAME[c]}, ${TRIGGER_HINT[c]}.`, 'All conditions set on channels of a device must hold at once.', 'Click to change.']
     : NO_TRIGGER_HINT
 
 // Cmd on macOS; Ctrl elsewhere (on macOS, Ctrl+click is a right-click).

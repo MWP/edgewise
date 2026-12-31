@@ -354,6 +354,10 @@ impl Chunk {
         self.len
     }
 
+    pub(crate) fn bytes(&self) -> &[u8] {
+        &self.data
+    }
+
     /// Append raw bytes; returns how many samples were consumed.
     fn append(&mut self, bytes: &[u8]) -> usize {
         let room = CHUNK - self.len;

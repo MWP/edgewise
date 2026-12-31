@@ -18,6 +18,7 @@ import {
   rememberDrift,
   shortDeviceName,
   slotMap,
+  triggerSummary,
   uniqueDeviceName
 } from './devices'
 
@@ -98,4 +99,9 @@ describe('lining up devices', () => {
     expect(rememberDrift(drift, 'b', 'a', 0)).toEqual({})
     expect([clockDevice([1, 5, 5]), clockDevice([4, 4])]).toEqual([1, 0])
   })
+})
+
+it('joins trigger conditions within a device and between devices', () => {
+  const t = (channel: number, text: string) => ({ channel, text })
+  expect(triggerSummary([t(0, 'a'), t(65, 'b'), t(3, 'c')])).toBe('a & c or b')
 })
